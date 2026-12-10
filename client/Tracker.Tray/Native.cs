@@ -51,4 +51,15 @@ internal static class Native
         }
         catch(Exception ex) when(ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception){return false;}
     }
+    internal static string? CloudCli(nint hwnd)
+    {
+        if(!IsCodex(hwnd))return null;
+        GetWindowThreadProcessId(hwnd,out int pid);
+        try{
+            using var process=Process.GetProcessById(pid);
+            if(process.MainModule?.FileName is not {} binary)return null;
+            string path=Path.Combine(Path.GetDirectoryName(binary)!,"resources","codex.exe");
+            return File.Exists(path)?path:null;
+        }catch(Exception ex) when(ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception){return null;}
+    }
 }

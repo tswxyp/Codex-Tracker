@@ -5,13 +5,18 @@ using static Interop.UIAutomationClient.TreeScope;
 
 namespace CodexTracker.Tray;
 
-internal sealed record ChatRow(string Name, Rectangle Bounds, Rectangle[] Actions, bool Current, int? TimeLeft=null, bool HitVerified=true);
+internal sealed record ChatRow(string Name, Rectangle Bounds, Rectangle[] Actions, bool Current, int? TimeLeft=null, bool HitVerified=true,
+    string? TaskId=null, string? ProjectLabel=null, bool CloudIndicator=false)
+{
+    internal bool SameAnchor(ChatRow other)=>Name==other.Name && Bounds==other.Bounds && Current==other.Current &&
+        TaskId==other.TaskId && ProjectLabel==other.ProjectLabel && CloudIndicator==other.CloudIndicator;
+}
 internal sealed record SidebarFrame(nint Window,Rectangle WindowBounds,int Dpi,List<ChatRow> Rows,int Candidates,int ScrollAncestors,long Started);
 
 internal sealed class Sidebar
 {
-    readonly Dictionary<(string,Rectangle,bool),long> verified=new();
-    (string,Rectangle,bool)[] lastLayout=[];
+    readonly Dictionary<(string,Rectangle,bool,string?,string?,bool),long> verified=new();
+    (string,Rectangle,bool,string?,string?,bool)[] lastLayout=[];
     internal void Invalidate(){verified.Clear();lastLayout=[];}
     nint panelWindow;
     List<IUIAutomationElement> livePanels=[];
@@ -30,7 +35,8 @@ internal sealed class Sidebar
         cache.TreeFilter=ui.ControlViewCondition;
         cache.TreeScope=TreeScope_Subtree;
         foreach(int id in new[]{UIA_ControlTypePropertyId,UIA_NamePropertyId,UIA_ClassNamePropertyId,UIA_BoundingRectanglePropertyId,
-            UIA_IsOffscreenPropertyId,UIA_AriaPropertiesPropertyId,UIA_IsScrollPatternAvailablePropertyId,UIA_IsInvokePatternAvailablePropertyId})
+            UIA_IsOffscreenPropertyId,UIA_AriaPropertiesPropertyId,UIA_IsScrollPatternAvailablePropertyId,UIA_IsInvokePatternAvailablePropertyId,
+            UIA_AutomationIdPropertyId,UIA_ValueValuePropertyId,UIA_LegacyIAccessibleValuePropertyId,UIA_HelpTextPropertyId})
             cache.AddProperty(id);
         shell=semanticNavigationOnly?ui.CreateFalseCondition():ui.CreatePropertyConditionEx(UIA_ClassNamePropertyId,"app-shell-left-panel",PropertyConditionFlags.PropertyConditionFlags_MatchSubstring);
         navigation=ui.CreatePropertyCondition(UIA_AriaRolePropertyId,"navigation");
@@ -85,7 +91,7 @@ internal sealed class Sidebar
         }
         catch{livePanels.Clear();throw;}
         if(ordered.Count==0)livePanels.Clear();
-        void Visit(IUIAutomationElement node,Rectangle clip,int parent,int grand,int great)
+        void Visit(IUIAutomationElement node,Rectangle clip,int parent,int grand,int great,string? projectLabel=null)
         {
             var b=Box(node);
             int type=node.CachedControlType;
@@ -94,7 +100,9 @@ internal sealed class Sidebar
             if(Convert.ToBoolean(node.GetCachedPropertyValue(UIA_IsScrollPatternAvailablePropertyId)))scroll++;
             var children=node.GetCachedChildren();
             bool inListItem=parent==UIA_GroupControlTypeId && grand==UIA_ListItemControlTypeId && great==UIA_ListControlTypeId;
-            bool legacyRow=type==UIA_ButtonControlTypeId && inListItem &&
+            if(type==UIA_GroupControlTypeId && HasClass(node,"group/cwd"))projectLabel=node.CachedName;
+            bool directLink=type==UIA_HyperlinkControlTypeId && inListItem && TaskId(node)!=null;
+            bool legacyRow=directLink || type==UIA_ButtonControlTypeId && inListItem &&
                 Convert.ToBoolean(node.GetCachedPropertyValue(UIA_IsInvokePatternAvailablePropertyId));
             int titleIndex=-1;
             string? title=legacyRow?node.CachedName:null;
@@ -105,9 +113,10 @@ internal sealed class Sidebar
                 // Its primary title button is distinct from the adjacent menu and pin controls.
                 for(int i=0;i<children.Length;i++){
                     var child=children.GetElement(i);
-                    if(child.CachedControlType!=UIA_ButtonControlTypeId)continue;
+                    if(child.CachedControlType!=UIA_ButtonControlTypeId && child.CachedControlType!=UIA_HyperlinkControlTypeId)continue;
                     bool titleButton=HasClass(child,"before:sidebar-item") ||
-                        (child.CachedName==node.CachedName && (child.CachedAriaProperties??"").Split(';').Contains("hasinterestfor=true"));
+                        (child.CachedName==node.CachedName && (child.CachedAriaProperties??"").Split(';').Contains("hasinterestfor=true")) ||
+                        (child.CachedControlType==UIA_HyperlinkControlTypeId && TaskId(child)!=null);
                     if(!titleButton)continue;
                     if(titleIndex>=0)return;
                     titleIndex=i;title=child.CachedName;
@@ -120,6 +129,7 @@ internal sealed class Sidebar
                 if(node.CachedIsOffscreen!=0 || b.Width<1 || b.Height<1 || string.IsNullOrWhiteSpace(title))return;
                 var actions=new List<Rectangle>();
                 int? timeLeft=null;
+                bool cloud=CloudHint(node);
                 void ActionBounds(IUIAutomationElementArray? array,int primaryButton=-1)
                 {
                     if(array==null)return;
@@ -128,6 +138,7 @@ internal sealed class Sidebar
                         var child=array.GetElement(j);
                         var bounds=Box(child);
                         if(child.CachedIsOffscreen!=0)continue;
+                        if(child.CachedAutomationId=="cloud-thread-environment-icon")cloud=true;
                         if(j!=primaryButton && child.CachedControlType==UIA_ButtonControlTypeId && bounds.IntersectsWith(b)){
                             actions.Add(bounds);
                             continue;
@@ -148,27 +159,30 @@ internal sealed class Sidebar
                     var label=Rectangle.Intersect(clip,Box(children!.GetElement(titleIndex)));
                     if(label.Width>0 && label.Height>0)probe=new(label.Left+label.Width/2,label.Top+label.Height/2);
                 }
-                ordered.Add((node,new(title,clip,actions.ToArray(),current,timeLeft),probe));
+                var primary=titleIndex<0?node:children!.GetElement(titleIndex);
+                string? taskId=TaskId(primary)??TaskId(node);
+                cloud|=titleIndex>=0 && CloudHint(primary);
+                ordered.Add((node,new(title,clip,actions.ToArray(),current,timeLeft,TaskId:taskId,ProjectLabel:projectLabel,CloudIndicator:cloud),probe));
                 return;
             }
             if(children==null)return;
-            for(int j=0;j<children.Length;j++)Visit(children.GetElement(j),clip,type,parent,grand);
+            for(int j=0;j<children.Length;j++)Visit(children.GetElement(j),clip,type,parent,grand,projectLabel);
         }
         var rows=new List<ChatRow>();
         // Keep all structural candidates for duplicate-title checks. The interactive path
         // only needs a fresh hit on the hovered row or the row owning the open card.
         var mouse=Cursor.Position;
-        var keys=ordered.Select(item=>(item.Row.Name,item.Row.Bounds,item.Row.Current)).ToArray();
+        var keys=ordered.Select(item=>(item.Row.Name,item.Row.Bounds,item.Row.Current,item.Row.TaskId,item.Row.ProjectLabel,item.Row.CloudIndicator)).ToArray();
         if(!lastLayout.SequenceEqual(keys))verified.Clear();
         lastLayout=keys;
         foreach(var (element,row,primaryPoint) in ordered)
         {
             var b=row.Bounds;
             var p=primaryPoint;
-            var key=(row.Name,b,row.Current);
+            var key=(row.Name,b,row.Current,row.TaskId,row.ProjectLabel,row.CloudIndicator);
             if(!probePoints){rows.Add(row);continue;}
             bool onRow=b.Contains(mouse);
-            bool previousAnchor=anchor!=null && anchor.Name==row.Name && anchor.Bounds==b;
+            bool previousAnchor=anchor!=null && anchor.SameAnchor(row);
             bool valid=verified.TryGetValue(key,out long until) && until>started;
             if(prioritizeHover && !onRow && !previousAnchor && !row.Current && !valid){
                 rows.Add(row with {HitVerified=false});
@@ -200,6 +214,12 @@ internal sealed class Sidebar
     }
     static bool HasClass(IUIAutomationElement element,string token)=>
         (element.CachedClassName??"").Split(' ',StringSplitOptions.RemoveEmptyEntries).Contains(token,StringComparer.Ordinal);
+    static string? TaskId(IUIAutomationElement element)=>CloudIndex.TaskId(element.CachedAutomationId) ??
+        (element.CachedControlType==UIA_HyperlinkControlTypeId
+            ?CloudIndex.LinkId(element.GetCachedPropertyValue(UIA_ValueValuePropertyId) as string) ??
+                CloudIndex.LinkId(element.GetCachedPropertyValue(UIA_LegacyIAccessibleValuePropertyId) as string):null);
+    static bool CloudHint(IUIAutomationElement element)=>element.CachedAutomationId=="cloud-thread-environment-icon" ||
+        element.CachedHelpText is "This conversation is running in Codex Cloud." or "此对话正在 Codex 云端运行。";
     static bool IsTimestamp(string? text)=>text is {Length:>0 and <=24} &&
         System.Text.RegularExpressions.Regex.IsMatch(text.Trim(),
             @"^(?:刚刚|昨天|今天|now|today|yesterday|\d{1,2}:\d{2}|\d+\s*(?:[smhdwy]|秒|分钟|小时|天|周|个月|年)(?:前| ago)?)$",

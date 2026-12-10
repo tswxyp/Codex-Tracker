@@ -8,7 +8,7 @@ internal sealed record DisplayData(TitleCatalog Catalog,Dictionary<string,Stats>
 internal sealed record BoundRow(ChatRow Row,string Id,Stats Stats);
 internal static class Binding
 {
-    internal static List<BoundRow> Rows(IEnumerable<ChatRow> rows,DisplayData data)
+    internal static List<BoundRow> Rows(IEnumerable<ChatRow> rows,DisplayData data,CloudIndex? cloud=null)
     {
         var result=new List<BoundRow>();
         foreach(var group in rows.GroupBy(x=>x.Name,StringComparer.Ordinal))
@@ -16,6 +16,7 @@ internal static class Binding
             if(group.Count()!=1)continue;
             var row=group.First();
             if(!row.HitVerified)continue;
+            if((cloud??CloudIndex.Empty).Match(row,data.Catalog,false).BlocksLocal)continue;
             if(data.Catalog.Resolve(row.Name) is {} id && data.Stats.TryGetValue(id,out var stats))
                 result.Add(new(row,id,stats));
         }
@@ -62,6 +63,9 @@ internal sealed class TrayHost:ApplicationContext
     SidebarFrame? frame;
     DisplayData? data;
     readonly CatalogCache catalogCache=new();
+    sealed record CatalogSnapshot(TitleCatalog Catalog,long At);
+    volatile CatalogSnapshot? cloudCatalog;
+    readonly CloudFeed cloud;
     nint target;
     long nextLocate,nextData,nextDiagnostic;
     long leftRowAt;
@@ -71,6 +75,7 @@ internal sealed class TrayHost:ApplicationContext
     internal TrayHost(string database,string root,string? settingsDirectory=null,string? hostExe=null)
     {
         this.database=database;this.root=root;
+        cloud=new(root);
         string settings=settingsDirectory??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"CodexTracker");
         Directory.CreateDirectory(settings);
         settingsStore=new(settings,root);
@@ -306,9 +311,10 @@ internal sealed class TrayHost:ApplicationContext
         if(source==null || frame==null || data==null || frame.Window!=target || Native.GetForegroundWindow()!=target ||
             frame.WindowBounds!=Native.Bounds(target) || frame.Dpi!=Native.GetDpiForWindow(target) ||
             Environment.TickCount64-lastFrameReceived>1000 || Environment.TickCount64-frame.Started>2300 || Environment.TickCount64-data.ReadAt>10000 ||
-            data.Catalog.Resolve(source.Row.Name)!=source.Id ||
+            data.Catalog!=cloudCatalog?.Catalog || data.Catalog.Resolve(source.Row.Name)!=source.Id ||
+            cloud.Index.Match(source.Row,data.Catalog,false).BlocksLocal ||
             frame.Rows.Count(row=>row.Name==source.Row.Name)!=1 ||
-            !frame.Rows.Any(row=>row.HitVerified && row.Name==source.Row.Name && row.Bounds==source.Row.Bounds))return;
+            !frame.Rows.Any(row=>row.HitVerified && row.SameAnchor(source.Row)))return;
         switch(action){
             case CardAction.Report:OpenReport(source);break;
             case CardAction.Subscription:EditSubscription();break;
@@ -376,7 +382,7 @@ internal sealed class TrayHost:ApplicationContext
         {
             if(paused)File.Delete(pausedFile);else File.WriteAllText(pausedFile,"paused");
             paused=value;
-            if(paused)StopSampling();
+            if(paused){StopSampling();cloud.Reset();}
             TranslateMenu();
             guard.Enable(false);worker.Stop();data=null;frame=null;invalidatedAt=Environment.TickCount64;nextData=0;HideAll();
         }
@@ -424,6 +430,12 @@ internal sealed class TrayHost:ApplicationContext
             frame=null;HideAll();nextLocate=0;invalidatedAt=now;
         }
         guard.Enable(target!=0);
+        var snapshot=cloudCatalog;
+        var currentCatalog=snapshot!=null && now-snapshot.At<=10000?snapshot.Catalog:null;
+        var pointer=Cursor.Position;
+        bool readingCard=(detail.Visible && detail.CardBounds.Contains(pointer)) ||
+            frame?.Rows.Any(row=>row.HitVerified && row.Bounds.Contains(pointer))==true;
+        cloud.Tick(target,readingCard,currentCatalog?.ActiveCloudHost,now);
         if(Control.MouseButtons.HasFlag(MouseButtons.Left) && OverRows(Cursor.Position)){frame=null;invalidatedAt=now;HideAll();return;}
         if(target!=0 && locating==null && now>=nextLocate)
         {
@@ -444,6 +456,7 @@ internal sealed class TrayHost:ApplicationContext
                 requestedTitles=titles;
                 reading=Task.Run(()=>{
                     var catalog=catalogCache.Read(root);
+                    cloudCatalog=new(catalog,Environment.TickCount64);
                     var ids=titles.Select(catalog.Resolve).OfType<string>().Distinct().ToArray();
                     return SidebarData.Read(root,database,catalog,ids,settingsStore);
                 });
@@ -455,8 +468,8 @@ internal sealed class TrayHost:ApplicationContext
             HideAll();
         else
         {
-            var fresh=data!=null && now-data.ReadAt<=10000?data:null;
-            List<BoundRow> bound=fresh==null?[]:Binding.Rows(frame.Rows,fresh);
+            var fresh=data!=null && now-data.ReadAt<=10000 && data.Catalog==currentCatalog?data:null;
+            List<BoundRow> bound=fresh==null?[]:Binding.Rows(frame.Rows,fresh,cloud.Index);
             Paint(bound,frame,fresh);
             info=options.Format("已匹配 {0} / {1} 行","{0} / {1} chats matched",bound.Count,frame.Rows.Count);
         }
@@ -483,8 +496,30 @@ internal sealed class TrayHost:ApplicationContext
     CardField Notice(ChatRow row,SidebarFrame frame,DisplayData? fresh)
     {
         string label=T("会话统计","Chat statistics");
+        bool duplicate=frame.Rows.Count(item=>item.Name==row.Name)>1;
+        var snapshot=cloudCatalog;
+        var catalog=snapshot!=null && Environment.TickCount64-snapshot.At<=10000?snapshot.Catalog:fresh?.Catalog;
+        var match=cloud.Index.Match(row,catalog,duplicate);
+        if(match.Task is {} task){
+            string missing=T("未提供","Not provided");
+            string status=task.Status switch{
+                "ready"=>T("已就绪","Ready"), "running" or "in_progress"=>T("运行中","Running"),
+                "queued" or "pending"=>T("排队中","Queued"), "error" or "failed"=>T("出错","Failed"),
+                "completed" or "done"=>T("已完成","Completed"), "cancelled" or "canceled"=>T("已取消","Canceled"),
+                "applied"=>T("已应用","Applied"), _=>missing};
+            var environment=task.Environment;
+            if(!string.IsNullOrWhiteSpace(environment)){
+                environment=string.Join(" ",environment.Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries));
+                if(environment.Length>100)environment=environment[..99]+"…";
+            }
+            return new(T("云端任务","Cloud task"),string.Join("\n",
+                options.Format("环境　{0}","Environment · {0}",string.IsNullOrWhiteSpace(environment)?missing:environment),
+                options.Format("状态　{0}","Status · {0}",status),
+                T("暂无这条任务的 Token 明细，无法估算对应成本。","Token usage and estimated cost are unavailable for this task.")));
+        }
+        if(match.Unverified)return new(label,T("云端有同名任务，当前行缺少可核对的任务标识。","A cloud task has this title. Its identity could not be verified for this row."));
         if(fresh==null)return new(label,T("正在读取本机会话记录，请稍候。","Reading local chat records. Please wait."));
-        var issue=frame.Rows.Count(item=>item.Name==row.Name)>1?MatchIssue.Ambiguous:fresh.Catalog.Issue(row.Name);
+        var issue=match.Ambiguous?MatchIssue.Ambiguous:fresh.Catalog.Issue(row.Name);
         string message=issue switch{
             MatchIssue.OtherDevice=>T("这条会话归在其他设备，目前没有可显示的本机用量。","This chat belongs to another device. Local usage is unavailable."),
             MatchIssue.Ambiguous=>T("这个标题对应多条记录，暂时无法确定哪条用量属于这次会话。","Several records match this title. The usage for this chat cannot be identified."),
@@ -499,7 +534,7 @@ internal sealed class TrayHost:ApplicationContext
         var hot=f.Rows.FirstOrDefault(row=>row.Bounds.Contains(mouse));
         if(hot is {HitVerified:false}){nextLocate=0;HideAll();return;}
         if(hot==null && detail.Visible && shownRow is {} previous){
-            var anchor=f.Rows.FirstOrDefault(row=>row.HitVerified && row.Name==previous.Row.Name && row.Bounds==previous.Row.Bounds);
+            var anchor=f.Rows.FirstOrDefault(row=>row.HitVerified && row.SameAnchor(previous.Row));
             if(anchor!=null){
                 if(detail.CardBounds.Contains(mouse) || InCardGap(mouse,anchor.Bounds,detail.CardBounds))hot=anchor;
                 else{
@@ -537,7 +572,7 @@ internal sealed class TrayHost:ApplicationContext
         if(disposing)
         {
             SystemEvents.SessionSwitch-=OnSessionSwitch;SystemEvents.SessionEnding-=OnSessionEnding;
-            StopSampling();
+            StopSampling();cloud.Dispose();
             updates.Changed-=UpdateChanged;updates.Dispose();
             tick.Stop();tick.Dispose();guard.Dispose();worker.Dispose();icon.Visible=false;icon.Dispose();menu.Dispose();
             trayIcon.Dispose();

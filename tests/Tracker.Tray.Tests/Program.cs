@@ -105,6 +105,7 @@ internal static class Program
         Check(Binding.Rows([r,r],data).Count==0,"duplicate visible rows suppressed");
         Check(Binding.Rows([r],data).Single().Id=="1" && Binding.Rows([r with{Name="fresh",Current=false}],data).Single().Id=="8","virtualized bounds rebound by identity");
         Check(Binding.Rows([],data).Count==0 && Binding.Rows([r with{Name="absent"}],data).Count==0,"collapsed, closed or unrecognized layout");
+        CheckCloudIdentity();
         foreach(int dpi in new[]{96,120,144})
         foreach(int left in new[]{-1920,0,1920})
         {
@@ -127,6 +128,32 @@ internal static class Program
             Check(Data.Read(sample,root+"-elsewhere").Count==0,"device root isolation");
         }
         Console.WriteLine($"Passed {checks} checks.");return 0;
+    }
+    static void CheckCloudIdentity()
+    {
+        const string id="task_e_0123456789abcdef0123456789abcdef";
+        const string desktopAccount="chatgpt:workspace:user";
+        var cloud=new CloudIndex();
+        using var page=JsonDocument.Parse("""
+            {"tasks":[{"id":"task_e_0123456789abcdef0123456789abcdef","url":"https://chatgpt.com/codex/tasks/task_e_0123456789abcdef0123456789abcdef","title":"Release","environment_label":"Example","environment_id":null,"status":"ready"}],"cursor":null}
+            """);
+        cloud.AddPage(page.RootElement);
+        var empty=new TitleCatalog([],[]);
+        var local=new TitleCatalog([new("local","local-id","Release",true)],[]);
+        var row=new ChatRow("Release",new(0,0,100,30),[],false);
+        Check(cloud.Match(row,empty,false).Unverified,"title alone cannot identify a cloud task");
+        Check(cloud.Match(row with{ProjectLabel="Example"},empty,false).Task==new CloudTask(id,"Example","ready"),"cloud title and environment agree");
+        Check(cloud.Match(row with{ProjectLabel="Example"},local,false).Ambiguous,"native and cloud title collision");
+        Check(cloud.Match(row with{TaskId=id},local,true).Task?.Id==id,"task link disambiguates duplicate rows");
+        Check(CloudIndex.LinkId("https://example.com/codex/tasks/"+id)==null,"foreign links cannot identify cloud tasks");
+        var hosted=new TitleCatalog([new(desktopAccount,"uuid","Hosted",true,true,"running")],[],desktopAccount);
+        Check(CloudIndex.Empty.Match(row with{Name="Hosted"},hosted,false).Task?.Status=="running","desktop cloud origin works offline");
+        var remote=new TitleCatalog([new("remote-control:env","uuid","Computer",true)],[]);
+        Check(cloud.Match(row with{Name="Computer"},remote,false).Task==null,"remote computer is not a cloud task");
+        var otherLogin=new TitleCatalog([new(desktopAccount,"uuid","Hosted",true,true,"running")],[],"chatgpt:other:user");
+        Check(cloud.Match(row with{Name="Hosted"},otherLogin,false).Task==null,"old desktop account cannot identify a cloud task");
+        var display=new DisplayData(local,new(){["local-id"]=new()},0);
+        Check(Binding.Rows([row],display,cloud).Count==0,"ambiguous cloud rows cannot open local financial actions");
     }
     static void TestWal()
     {

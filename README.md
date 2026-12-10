@@ -74,6 +74,8 @@ cd Codex-Tracker
 
 独立的后台进程增量读取本机 Codex 的活动和归档会话日志，把逐次响应用量与累计快照核对、去重，再写入本机 SQLite。重启后从已保存的位置继续。Tracker 使用 Windows UI Automation 定位原生聊天行，在其旁边显示卡片。原始会话、Codex 配置和安装文件都保持原样。同名会话无法唯一匹配时，卡片会提示原因。
 
+在 Codex 侧栏悬停到可识别的 **Codex Cloud 任务**，卡片会显示所属环境和运行状态。Tracker 通过桌面端自带的官方 CLI 向 Codex 查询任务清单，仅在内存中核对。仅有标题且无法确认身份时会提示原因。云端清单尚未提供任务级 Token，因此这类任务没有成本估算。
+
 - **本机使用。** 查看用量、录入收款都可以在本机完成，无需 Tracker 账号。跨币种换算使用 Frankfurter 的每日参考汇率。英语界面自动选币时会向 IPinfo 查询出口 IP 所在国家。
 - **自愿贡献校准样本。** 默认关闭，每次重新登录都要再次同意。单设备、单任务期间，客户端可向 Cloudflare 上传模型、Token 计数、额度变化和本机任务是否重叠等统计。载荷不含会话 ID、标题、正文、代码、凭据或财务金额。Cloudflare 处理连接时可见来源 IP，样本库不保存 IP。取消勾选、暂停监控、锁屏或退出会停止上传并清空本机待传样本。[采集源码](client/Tracker.Tray/CalibrationSample.cs) · [云端筛查源码](deploy/calibration-host/worker.js)
 
