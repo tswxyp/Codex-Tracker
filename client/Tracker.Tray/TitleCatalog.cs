@@ -12,13 +12,16 @@ internal sealed class TitleCatalog
     readonly Dictionary<string,MatchIssue> issues=new(StringComparer.Ordinal);
     readonly Dictionary<string,CatalogEntry> confirmed=new(StringComparer.Ordinal);
     readonly HashSet<string> knownTitles;
+    readonly ILookup<ChatIdentity,CatalogEntry> byIdentity;
     internal string? ActiveCloudHost {get;}
     internal TitleCatalog(IEnumerable<CatalogEntry> rows,IEnumerable<(string Title,string Id)> index,string? activeCloudHost=null)
     {
         ActiveCloudHost=activeCloudHost;
         var aliases=index.ToLookup(x=>x.Title,x=>x.Id,StringComparer.Ordinal);
         knownTitles=aliases.Select(group=>group.Key).ToHashSet(StringComparer.Ordinal);
-        foreach(var group in rows.GroupBy(r=>r.Title,StringComparer.Ordinal))
+        var records=rows.ToArray();
+        byIdentity=records.ToLookup(r=>new ChatIdentity(r.Host,r.Id));
+        foreach(var group in records.GroupBy(r=>r.Title,StringComparer.Ordinal))
         {
             knownTitles.Add(group.Key);
             var entries=group.ToArray();
@@ -32,6 +35,20 @@ internal sealed class TitleCatalog
         }
     }
     internal string? Resolve(string title)=>unique.GetValueOrDefault(title);
+    internal CatalogEntry? Exact(ChatRow row)
+    {
+        if(!row.Current || row.TaskId!=null || row.SelectedIdentity is not {} identity)return null;
+        var matches=byIdentity[identity];
+        if(matches.Count()!=1)return null;
+        var match=matches.First();
+        return match.Eligible && match.Title==row.Name?match:null;
+    }
+    internal string? LocalId(ChatRow row,bool duplicate)
+    {
+        if(row.TaskId!=null || row.CloudIndicator)return null;
+        if(row.SelectedIdentity!=null)return Exact(row) is {Host:"local"} entry?entry.Id:null;
+        return duplicate?null:Resolve(row.Name);
+    }
     internal CatalogEntry? Confirmed(string title)=>confirmed.GetValueOrDefault(title);
     internal bool KnowsTitle(string title)=>knownTitles.Contains(title);
     internal MatchIssue Issue(string title)=>issues.GetValueOrDefault(title,MatchIssue.NotIndexed);

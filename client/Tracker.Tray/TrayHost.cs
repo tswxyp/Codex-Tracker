@@ -13,12 +13,12 @@ internal static class Binding
         var result=new List<BoundRow>();
         foreach(var group in rows.GroupBy(x=>x.Name,StringComparer.Ordinal))
         {
-            if(group.Count()!=1)continue;
-            var row=group.First();
-            if(!row.HitVerified)continue;
-            if((cloud??CloudIndex.Empty).Match(row,data.Catalog,false).BlocksLocal)continue;
-            if(data.Catalog.Resolve(row.Name) is {} id && data.Stats.TryGetValue(id,out var stats))
-                result.Add(new(row,id,stats));
+            bool duplicate=group.Count()>1;
+            foreach(var row in group){
+                if(!row.HitVerified || (cloud??CloudIndex.Empty).Match(row,data.Catalog,duplicate).BlocksLocal)continue;
+                if(data.Catalog.LocalId(row,duplicate) is {} id && data.Stats.TryGetValue(id,out var stats))
+                    result.Add(new(row,id,stats));
+            }
         }
         return result;
     }
@@ -40,7 +40,8 @@ internal sealed class TrayHost:ApplicationContext
     Sidebar? locator;
     long invalidatedAt,lastFrameReceived;
     long locatorEpoch=-1;
-    string[] requestedTitles=[];
+    (string Name,ChatIdentity? Selected)[] requestedRows=[];
+    long focusVersion;
     readonly NotifyIcon icon;
     readonly DesktopUpdates updates=new();
     readonly ToolStripMenuItem updateMenu;
@@ -311,10 +312,10 @@ internal sealed class TrayHost:ApplicationContext
         if(source==null || frame==null || data==null || frame.Window!=target || Native.GetForegroundWindow()!=target ||
             frame.WindowBounds!=Native.Bounds(target) || frame.Dpi!=Native.GetDpiForWindow(target) ||
             Environment.TickCount64-lastFrameReceived>1000 || Environment.TickCount64-frame.Started>2300 || Environment.TickCount64-data.ReadAt>10000 ||
-            data.Catalog!=cloudCatalog?.Catalog || data.Catalog.Resolve(source.Row.Name)!=source.Id ||
-            cloud.Index.Match(source.Row,data.Catalog,false).BlocksLocal ||
-            frame.Rows.Count(row=>row.Name==source.Row.Name)!=1 ||
-            !frame.Rows.Any(row=>row.HitVerified && row.SameAnchor(source.Row)))return;
+            data.Catalog!=cloudCatalog?.Catalog ||
+            !Binding.Rows(frame.Rows,data,cloud.Index).Any(match=>match.Id==source.Id && match.Row.SameAnchor(source.Row)))return;
+        if(source.Row.SelectedIdentity is {} selected &&
+            (!Native.SingleForegroundWindow(target) || DesktopRoute.Read(root)?.Chat!=selected))return;
         switch(action){
             case CardAction.Report:OpenReport(source);break;
             case CardAction.Subscription:EditSubscription();break;
@@ -381,7 +382,7 @@ internal sealed class TrayHost:ApplicationContext
         try
         {
             if(paused)File.Delete(pausedFile);else File.WriteAllText(pausedFile,"paused");
-            paused=value;
+            paused=value;focusVersion++;
             if(paused){StopSampling();cloud.Reset();}
             TranslateMenu();
             guard.Enable(false);worker.Stop();data=null;frame=null;invalidatedAt=Environment.TickCount64;nextData=0;HideAll();
@@ -427,6 +428,7 @@ internal sealed class TrayHost:ApplicationContext
         if(active!=target && (target!=0 || Native.IsCodex(active)))
         {
             target=Native.IsCodex(active)?active:0;
+            focusVersion++;
             frame=null;HideAll();nextLocate=0;invalidatedAt=now;
         }
         guard.Enable(target!=0);
@@ -441,23 +443,26 @@ internal sealed class TrayHost:ApplicationContext
         {
             var hwnd=target;
             long epoch=invalidatedAt;
+            long scope=focusVersion;
             var anchor=shownRow?.Row;
             locating=Task.Run(()=>{
-                locator??=new Sidebar();
+                locator??=new Sidebar(codexRoot:root);
                 if(locatorEpoch!=epoch){locator.Invalidate();locatorEpoch=epoch;}
-                return locator.Read(hwnd,prioritizeHover:true,anchor:anchor);
+                return locator.Read(hwnd,prioritizeHover:true,anchor:anchor,focusVersion:scope);
             });
         }
         if(target!=0 && frame?.Window==target && reading==null)
         {
-            var titles=frame.Rows.Select(x=>x.Name).Distinct().Order(StringComparer.Ordinal).ToArray();
-            if(now>=nextData || !requestedTitles.SequenceEqual(titles))
+            var rows=frame.Rows.ToArray();
+            var keys=rows.Select(x=>(x.Name,x.SelectedIdentity)).ToArray();
+            if(now>=nextData || !requestedRows.SequenceEqual(keys))
             {
-                requestedTitles=titles;
+                requestedRows=keys;
                 reading=Task.Run(()=>{
                     var catalog=catalogCache.Read(root);
                     cloudCatalog=new(catalog,Environment.TickCount64);
-                    var ids=titles.Select(catalog.Resolve).OfType<string>().Distinct().ToArray();
+                    var ids=rows.GroupBy(r=>r.Name,StringComparer.Ordinal)
+                        .SelectMany(group=>group.Select(row=>catalog.LocalId(row,group.Count()>1))).OfType<string>().Distinct().ToArray();
                     return SidebarData.Read(root,database,catalog,ids,settingsStore);
                 });
             }
@@ -517,12 +522,17 @@ internal sealed class TrayHost:ApplicationContext
                 options.Format("状态　{0}","Status · {0}",status),
                 T("暂无这条任务的 Token 明细，无法估算对应成本。","Token usage and estimated cost are unavailable for this task.")));
         }
+        if(match.Unverified && row.SelectedIdentity!=null)return new(label,T("已读到会话 ID，正在等待 Codex 目录确认这条记录。","Waiting for the Codex catalog to confirm the selected chat ID."));
         if(match.Unverified)return new(label,T("云端有同名任务，当前行缺少可核对的任务标识。","A cloud task has this title. Its identity could not be verified for this row."));
         if(fresh==null)return new(label,T("正在读取本机会话记录，请稍候。","Reading local chat records. Please wait."));
-        var issue=match.Ambiguous?MatchIssue.Ambiguous:fresh.Catalog.Issue(row.Name);
+        if(catalog?.Exact(row) is {} entry && entry.Host.StartsWith("chatgpt:",StringComparison.Ordinal))
+            return new(label,T("这是账号中的会话，本机没有这条会话的 Token 明细。","This account chat has no per-chat token details on this PC."));
+        var issue=catalog?.Exact(row) is {Host:not "local"}?MatchIssue.OtherDevice:
+            match.Ambiguous?MatchIssue.Ambiguous:fresh.Catalog.Issue(row.Name);
         string message=issue switch{
             MatchIssue.OtherDevice=>T("这条会话归在其他设备，目前没有可显示的本机用量。","This chat belongs to another device. Local usage is unavailable."),
-            MatchIssue.Ambiguous=>T("这个标题对应多条记录，暂时无法确定哪条用量属于这次会话。","Several records match this title. The usage for this chat cannot be identified."),
+            MatchIssue.Ambiguous when row.Current=>T("有同名会话。请切到另一条会话，再点回这条，以核对会话 ID。","To identify this chat, open another chat, then return to this one."),
+            MatchIssue.Ambiguous=>T("有同名会话。点开这条会话，再悬停查看。","Several chats share this title. Open this chat, then hover here again."),
             MatchIssue.PendingTitle=>T("本机目录还未确认这条会话，确认后会自动显示统计。","This chat is awaiting confirmation in the local catalog. Its statistics will appear automatically."),
             _=>T("本机暂未找到这条会话的统计记录。","No matching record for this chat has been found on this PC yet.")
         };

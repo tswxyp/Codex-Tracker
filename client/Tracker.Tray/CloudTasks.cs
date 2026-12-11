@@ -34,6 +34,17 @@ internal sealed class CloudIndex
     internal CloudMatch Match(ChatRow row,TitleCatalog? catalog,bool duplicateRow)
     {
         if(row.TaskId is {} id)return new(byId.GetValueOrDefault(id)??new(id,null,null));
+        if(row.SelectedIdentity!=null){
+            if(row.Current && row.SelectedIdentity.Host==DesktopRoute.CloudTaskHost){
+                if(byId.TryGetValue(row.SelectedIdentity.Id,out var selected) &&
+                    byTitle.TryGetValue(row.Name,out var candidates) && candidates.Contains(selected))return new(selected);
+                return new(Unverified:true);
+            }
+            if(catalog?.Exact(row) is not {} exact)return new(Unverified:true);
+            if(row.CloudIndicator || exact.Cloud)
+                return new(byId.GetValueOrDefault(exact.Id)??new(exact.Id,null,exact.Status));
+            return new();
+        }
         var entry=catalog?.Confirmed(row.Name);
         byTitle.TryGetValue(row.Name,out var names);
         if(duplicateRow || catalog?.Issue(row.Name)==MatchIssue.Ambiguous)

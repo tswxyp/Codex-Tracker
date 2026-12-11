@@ -106,6 +106,7 @@ internal static class Program
         Check(Binding.Rows([r],data).Single().Id=="1" && Binding.Rows([r with{Name="fresh",Current=false}],data).Single().Id=="8","virtualized bounds rebound by identity");
         Check(Binding.Rows([],data).Count==0 && Binding.Rows([r with{Name="absent"}],data).Count==0,"collapsed, closed or unrecognized layout");
         CheckCloudIdentity();
+        CheckSelectedIdentity();
         foreach(int dpi in new[]{96,120,144})
         foreach(int left in new[]{-1920,0,1920})
         {
@@ -154,6 +155,30 @@ internal static class Program
         Check(cloud.Match(row with{Name="Hosted"},otherLogin,false).Task==null,"old desktop account cannot identify a cloud task");
         var display=new DisplayData(local,new(){["local-id"]=new()},0);
         Check(Binding.Rows([row],display,cloud).Count==0,"ambiguous cloud rows cannot open local financial actions");
+    }
+    static void CheckSelectedIdentity()
+    {
+        const string id="01234567-1234-4567-89ab-0123456789ab";
+        var local=new ChatIdentity("local",id);
+        var remote=new ChatIdentity("remote-control:example",id);
+        Check(DesktopRoute.Parse("/local/"+id)==local &&
+            DesktopRoute.Parse("/local/"+id+"?hostId=remote-control%3Aexample")==remote,"route preserves host identity");
+        Check(DesktopRoute.Parse("/local/"+id+"?hostId=local&hostId=other")==null &&
+            DesktopRoute.Parse("/local/"+id+"/extra")==null,"unsupported route does not fall back to title");
+        var observer=new SelectedChat();
+        var a=new DesktopRoute("owner",local);
+        var b=new DesktopRoute("owner",remote);
+        Check(observer.Observe(1,"row A",a,100)==null && observer.Observe(1,"row A",a,600)==null,"saved route alone cannot identify a row");
+        Check(observer.Observe(1,"row B",a,900)==null && observer.Observe(1,"row B",b,1100)==null &&
+            observer.Observe(1,"row B",b,1450)==remote,"new highlight waits for its matching route transition");
+        Check(observer.Observe(1,"row A",b,1800)==null && observer.Observe(1,"row A",b,2200)==null,"stale remote route revoked on next selection");
+        var catalog=new TitleCatalog([new("local",id,"Same",true),new(remote.Host,id,"Same",true)],[]);
+        var row=new ChatRow("Same",new(0,0,100,20),[],true,SelectedIdentity:local);
+        var data=new DisplayData(catalog,new(){[id]=new()},0);
+        var sibling=row with{Current=false,SelectedIdentity=null};
+        Check(Binding.Rows([sibling,row],data).Single().Row==row,"only selected verified local row receives the ledger");
+        Check(Binding.Rows([sibling,row with{SelectedIdentity=remote}],data).Count==0 &&
+            Binding.Rows([row with{Name="Renamed"}],data).Count==0,"foreign host or mismatched current title cannot use local figures");
     }
     static void TestWal()
     {

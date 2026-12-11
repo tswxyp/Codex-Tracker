@@ -13,6 +13,21 @@ internal static class Native
     [DllImport("user32")] internal static extern nint WindowFromPoint(Point point);
     [DllImport("user32")] internal static extern nint GetAncestor(nint hwnd,uint flags);
     [DllImport("user32")] static extern nint GetWindow(nint hwnd,uint command);
+    delegate bool EnumWindow(nint hwnd,nint state);
+    [DllImport("user32")] static extern bool EnumWindows(EnumWindow callback,nint state);
+    internal static bool SingleForegroundWindow(nint hwnd)
+    {
+        if(hwnd==0 || GetForegroundWindow()!=hwnd)return false;
+        GetWindowThreadProcessId(hwnd,out int process);
+        return EnumWindows((other,_)=>{
+            if(other==hwnd || !IsWindowVisible(other))return true;
+            GetWindowThreadProcessId(other,out int candidate);
+            if(candidate!=process)return true;
+            var name=new StringBuilder(80);
+            GetClassName(other,name,name.Capacity);
+            return name.ToString()!="Chrome_WidgetWin_1";
+        },0);
+    }
     [DllImport("user32")] static extern bool SetWindowPos(nint hwnd,nint insertAfter,int x,int y,int width,int height,uint flags);
     [DllImport("user32")] internal static extern uint GetWindowThreadProcessId(nint hwnd,out int process);
     [DllImport("user32", CharSet=CharSet.Unicode)] static extern int GetClassName(nint hwnd,StringBuilder name,int size);

@@ -6,10 +6,10 @@ using static Interop.UIAutomationClient.TreeScope;
 namespace CodexTracker.Tray;
 
 internal sealed record ChatRow(string Name, Rectangle Bounds, Rectangle[] Actions, bool Current, int? TimeLeft=null, bool HitVerified=true,
-    string? TaskId=null, string? ProjectLabel=null, bool CloudIndicator=false)
+    string? TaskId=null, string? ProjectLabel=null, bool CloudIndicator=false,ChatIdentity? SelectedIdentity=null)
 {
     internal bool SameAnchor(ChatRow other)=>Name==other.Name && Bounds==other.Bounds && Current==other.Current &&
-        TaskId==other.TaskId && ProjectLabel==other.ProjectLabel && CloudIndicator==other.CloudIndicator;
+        TaskId==other.TaskId && ProjectLabel==other.ProjectLabel && CloudIndicator==other.CloudIndicator && SelectedIdentity==other.SelectedIdentity;
 }
 internal sealed record SidebarFrame(nint Window,Rectangle WindowBounds,int Dpi,List<ChatRow> Rows,int Candidates,int ScrollAncestors,long Started);
 
@@ -25,8 +25,12 @@ internal sealed class Sidebar
     readonly IUIAutomationCacheRequest cache;
     readonly IUIAutomationCondition navigation,shell;
     readonly IUIAutomationTreeWalker walk;
-    internal Sidebar(bool semanticNavigationOnly=false)
+    readonly string? codexRoot;
+    SelectedChat selection=new();
+    long focusScope;
+    internal Sidebar(bool semanticNavigationOnly=false,string? codexRoot=null)
     {
+        this.codexRoot=codexRoot;
         var limits=(IUIAutomation2)ui;
         limits.ConnectionTimeout=800;
         limits.TransactionTimeout=800;
@@ -58,7 +62,7 @@ internal sealed class Sidebar
         }
         return false;
     }
-    internal SidebarFrame Read(nint window,bool probePoints=true,bool prioritizeHover=false,ChatRow? anchor=null)
+    internal SidebarFrame Read(nint window,bool probePoints=true,bool prioritizeHover=false,ChatRow? anchor=null,long focusVersion=0)
     {
         long started=Environment.TickCount64;
         var outer=Native.Bounds(window);
@@ -152,14 +156,15 @@ internal sealed class Sidebar
                     }
                 }
                 ActionBounds(children,titleIndex);
-                bool current=(node.CachedAriaProperties??"").Split(';').Contains("current=page");
+                var primary=titleIndex<0?node:children!.GetElement(titleIndex);
+                bool current=(node.CachedAriaProperties??"").Split(';').Contains("current=page") ||
+                    (titleIndex>=0 && (primary.CachedAriaProperties??"").Split(';').Contains("current=page"));
                 var probe=new Point(clip.Left+Math.Min(clip.Width/2,OverlayLayout.Px(18,dpi)),clip.Top+clip.Height/2);
                 if(titleIndex>=0){
                     // The indentation of a project chat can hit the document instead of the row.
                     var label=Rectangle.Intersect(clip,Box(children!.GetElement(titleIndex)));
                     if(label.Width>0 && label.Height>0)probe=new(label.Left+label.Width/2,label.Top+label.Height/2);
                 }
-                var primary=titleIndex<0?node:children!.GetElement(titleIndex);
                 string? taskId=TaskId(primary)??TaskId(node);
                 cloud|=titleIndex>=0 && CloudHint(primary);
                 ordered.Add((node,new(title,clip,actions.ToArray(),current,timeLeft,TaskId:taskId,ProjectLabel:projectLabel,CloudIndicator:cloud),probe));
@@ -169,6 +174,20 @@ internal sealed class Sidebar
             for(int j=0;j<children.Length;j++)Visit(children.GetElement(j),clip,type,parent,grand,projectLabel);
         }
         var rows=new List<ChatRow>();
+        if(codexRoot!=null){
+            if(focusVersion!=focusScope){selection=new();focusScope=focusVersion;}
+            var selected=ordered.Where(item=>item.Row.Current).Take(2).ToArray();
+            var item=selected.Length==1?selected[0]:default;
+            var runtime=item.Element?.GetRuntimeId();
+            string? key=runtime is {Length:>0}?string.Join(".",runtime)+"/"+item.Row.Name:null;
+            var route=Native.SingleForegroundWindow(window)?DesktopRoute.Read(codexRoot):null;
+            if(Native.GetForegroundWindow()!=window)route=null;
+            var identity=selection.Observe(window,key,route,Environment.TickCount64);
+            if(identity!=null && item.Row!=null){
+                int i=ordered.IndexOf(item);
+                ordered[i]=(item.Element!,item.Row with{SelectedIdentity=identity},item.Probe);
+            }
+        }
         // Keep all structural candidates for duplicate-title checks. The interactive path
         // only needs a fresh hit on the hovered row or the row owning the open card.
         var mouse=Cursor.Position;
