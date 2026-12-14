@@ -27,7 +27,7 @@
 
 Codex Desktop을 사용하는 Windows 11 x64 PC에서 설치 파일을 실행하세요. .NET 데스크톱 런타임이 포함되어 있으며 설치하면 알림 영역에서 Tracker를 사용할 수 있습니다. 1.3.3 또는 소스 빌드 사용자는 기존 Tracker를 트레이에서 종료한 뒤 한 번 설치하면 기존 기록과 설정이 이어집니다. [Windows x64 설치 파일 다운로드](https://github.com/tswxyp/Codex-Tracker/releases/latest/download/CodexTracker-Setup-x64.exe)
 
-이후 Tracker가 GitHub 정식 버전을 자동으로 내려받습니다. 트레이에 업데이트 준비 완료가 표시되면 즉시 Tracker를 다시 시작하거나 다음 실행 시 자동으로 적용할 수 있습니다. [출시 및 업데이트 가이드 (중국어)](docs/desktop-release.md)
+Tracker는 30분마다 Cloudflare에서 공개 버전 번호를 확인하고 새 정식 버전을 GitHub에서 자동으로 다운로드해 검증합니다. 버전마다 한 번만 알림을 보냅니다. 바로 다시 시작하거나 다음 실행 시 자동으로 적용할 수 있습니다. 수동 확인 시에는 GitHub에 직접 연결합니다. [출시 및 업데이트 가이드 (중국어)](docs/desktop-release.md)
 
 <details>
 <summary>소스에서 빌드하기 (개발자용)</summary>

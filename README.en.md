@@ -27,7 +27,7 @@ The client paid **CNY 800** in two instalments. The delivery chat used an estima
 
 Run the installer on a Windows 11 x64 PC with Codex Desktop. It includes the .NET desktop runtime and starts Tracker in the notification area. If you use 1.3.3 or a source build, exit the old tray app before installing once. Your existing ledger and settings carry over. [Download for Windows x64](https://github.com/tswxyp/Codex-Tracker/releases/latest/download/CodexTracker-Setup-x64.exe)
 
-Tracker downloads future stable releases from GitHub. When the tray shows “Update ready”, restart Tracker from the menu or let it apply the update on its next start. [Release and update guide (Chinese)](docs/desktop-release.md)
+Tracker checks the public version number on Cloudflare every 30 minutes and downloads and verifies new stable releases from GitHub. You get one notification per version. Restart Tracker now or let it update on the next launch. Manual checks go directly to GitHub. [Release and update guide (Chinese)](docs/desktop-release.md)
 
 <details>
 <summary>Build from source (developers)</summary>

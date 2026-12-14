@@ -1,0 +1,7 @@
+CREATE TABLE IF NOT EXISTS stable (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    version TEXT,
+    checked_at INTEGER NOT NULL DEFAULT 0,
+    last_attempt INTEGER NOT NULL DEFAULT 0
+);
+INSERT OR IGNORE INTO stable (id) VALUES (1);

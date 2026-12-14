@@ -27,7 +27,7 @@
 
 在运行 Codex Desktop 的 Windows 11 x64 电脑上双击安装包。安装后可从右下角托盘使用 Tracker，所需的 .NET 运行时已随包提供。已有 1.3.3 或源码版的用户，先从托盘退出旧 Tracker，再安装一次，原有账本和设置会继续使用。 [下载 Windows x64 安装包](https://github.com/tswxyp/Codex-Tracker/releases/latest/download/CodexTracker-Setup-x64.exe)
 
-之后 Tracker 会自动下载 GitHub 正式版更新。托盘提示「新版已就绪」时可点「立即更新」，或等下次启动 Tracker 时自动应用。 [发布与更新说明](docs/desktop-release.md)
+Tracker 每 30 分钟向 Cloudflare 查询一次公开版本号，发现新版后自动从 GitHub 下载并校验。每个版本只提醒一次，可点「立即更新」或等下次启动时自动应用。手动检查会直接查询 GitHub。 [发布与更新说明](docs/desktop-release.md)
 
 <details>
 <summary>从源码构建（开发者）</summary>

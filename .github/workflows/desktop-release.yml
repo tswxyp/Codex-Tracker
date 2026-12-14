@@ -89,3 +89,22 @@ jobs:
           if ($LASTEXITCODE) { throw 'Could not upload the release files' }
           gh release edit $tag --draft=false --latest
           if ($LASTEXITCODE) { throw 'Could not publish the release' }
+      - name: Refresh the public version marker
+        if: github.repository == 'tswxyp/Codex-Tracker'
+        shell: pwsh
+        run: |
+          $expected = $env:RELEASE_TAG.Substring(1)
+          $endpoint = 'https://codex-tracker-updates.tswxyp.workers.dev/v1'
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            try {
+              $marker = Invoke-RestMethod -Method Post -Uri "$endpoint/refresh" -TimeoutSec 25
+              if ($marker.version -ceq $expected) {
+                Write-Host "Published stable version marker $expected"
+                return
+              }
+            } catch {
+              Write-Warning "Could not refresh the version marker on attempt $attempt."
+            }
+            if ($attempt -lt 3) { Start-Sleep -Seconds 65 }
+          }
+          Write-Warning "The release is public. Cloudflare will retry on its scheduled refresh."

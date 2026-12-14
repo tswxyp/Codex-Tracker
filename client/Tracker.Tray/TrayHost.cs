@@ -43,7 +43,7 @@ internal sealed class TrayHost:ApplicationContext
     (string Name,ChatIdentity? Selected)[] requestedRows=[];
     long focusVersion;
     readonly NotifyIcon icon;
-    readonly DesktopUpdates updates=new();
+    readonly DesktopUpdates updates;
     readonly ToolStripMenuItem updateMenu;
     bool updateBalloon;
     readonly ToolStripMenuItem pause,status,login,subscription,report,language,currency,palette,quit,about,sampling,samplePreview;
@@ -79,6 +79,7 @@ internal sealed class TrayHost:ApplicationContext
         cloud=new(root);
         string settings=settingsDirectory??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"CodexTracker");
         Directory.CreateDirectory(settings);
+        updates=new(settings);
         settingsStore=new(settings,root);
         marketRates=new(settings);
         try{options=settingsStore.ReadOptions();}catch(SqliteException){ /* Display remains available if preferences are locked. */ }
@@ -143,9 +144,10 @@ internal sealed class TrayHost:ApplicationContext
     void UpdateChanged()
     {
         TranslateUpdate();
-        if(updates.State!=UpdateState.Ready)return;
+        if(updates.State!=UpdateState.Ready || !updates.ShouldNotify)return;
         updateBalloon=true;
-        icon.ShowBalloonTip(10000,"Codex Tracker",T("新版已就绪。点此立即更新，或在下次启动时自动更新。","Update ready. Click to update now, or it will apply on the next start."),ToolTipIcon.Info);
+        icon.ShowBalloonTip(10000,$"Codex Tracker {updates.ReadyVersion}",T("新版已就绪。点此立即更新，或在下次启动时自动更新。","Update ready. Click to update now, or it will apply on the next start."),ToolTipIcon.Info);
+        updates.MarkNotified();
     }
     void TranslateUpdate()
     {
@@ -153,7 +155,7 @@ internal sealed class TrayHost:ApplicationContext
         updateMenu.Text=updates.State switch{
             UpdateState.Checking=>T("正在检查更新…","Checking for updates…"),
             UpdateState.Downloading=>T("正在下载新版…","Downloading update…"),
-            UpdateState.Ready=>T("新版已就绪 · 立即更新","Update ready · Restart Tracker"),
+            UpdateState.Ready=>updates.ReadyVersion+" · "+T("新版已就绪 · 立即更新","Update ready · Restart Tracker"),
             UpdateState.Current=>T("已是最新版 · 再次检查","Up to date · Check again"),
             UpdateState.Failed=>T("更新检查失败 · 重试","Update unavailable · Retry"),
             _=>T("检查更新","Check for updates")};
