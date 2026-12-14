@@ -4,7 +4,7 @@ using Microsoft.Data.Sqlite;
 
 namespace CodexTracker.Tray;
 
-internal sealed record Usage(string Model,string Confidence,long Total,long Input,long Output,long? Read,long? Write,string? Speed=null,long? Reasoning=null);
+internal sealed record Usage(string Model,string Confidence,long Total,long Input,long Output,long? Read,long? Write,string? Speed=null,long? Reasoning=null,string? Effort=null);
 internal sealed record CardField(string Label,string Value,int ProfitSign=0,bool ModelTags=false,string? Note=null);
 internal sealed class Stats
 {
@@ -39,6 +39,20 @@ internal sealed class Stats
         var parts=id[4..].Split('-');
         return "GPT-"+string.Join(" ",parts.Select(p=>CultureInfo.InvariantCulture.TextInfo.ToTitleCase(p)));
     }
+    static string? LeadingEffort(IEnumerable<Usage> rows)
+    {
+        static string? Label(Usage row)=>row.Effort?.Trim().ToLowerInvariant() switch{
+            "none"=>"None","minimal"=>"Minimal","low"=>"Low","medium"=>"Medium",
+            "high"=>"High","xhigh"=>"Extra High","max"=>"Max","ultra"=>"Ultra",_=>null
+        };
+        var totals=rows.GroupBy(Label).Select(g=>(Label:g.Key,Tokens:g.Sum(u=>u.Total))).ToArray();
+        var ranked=totals.Where(t=>t.Label!=null).OrderByDescending(t=>t.Tokens).ToArray();
+        if(ranked.Length==0)return null;
+        // Missing effort could belong to the runner-up. Only show a definite leader.
+        long unknown=totals.Where(t=>t.Label==null).Sum(t=>t.Tokens);
+        long second=ranked.Length>1?ranked[1].Tokens:0;
+        return ranked[0].Tokens>second+unknown?ranked[0].Label:null;
+    }
     internal CardField[] Fields(DisplayOptions options,MarketRates? market=null)
     {
         string T(string zh,string en)=>options.T(zh,en);
@@ -51,14 +65,23 @@ internal sealed class Stats
         string hit=blank;
         if(input>0 && rows.All(u=>u.Read.HasValue))
             hit=(100m*rows.Sum(u=>u.Read!.Value)/input).ToString("0.##",options.Culture)+"%";
-        string ModelTag(Usage row){
-            string name=ModelName(row.Model,options);
-            if(row.Speed is not ("fast" or "ultrafast") || !CodexCreditRates.Rates.TryGetValue(row.Model,out var rate)
-                || rate.Multiplier(row.Speed) is not decimal factor)return name;
-            return name+" / "+(row.Speed=="fast"?"Fast":"Ultrafast")+" ×"+factor.ToString("0.##",options.Culture);
+        string ModelTag(IGrouping<string,Usage> group){
+            string name=ModelName(group.Key,options);
+            if(!group.Key.Equals("UNKNOWN",StringComparison.OrdinalIgnoreCase) && LeadingEffort(group) is {} effort)
+                name+=options.UiLanguage is "zh-CN" or "ja"?$"（{effort}）":$" ({effort})";
+            if(!CodexCreditRates.Rates.TryGetValue(group.Key,out var rate))return name;
+            var speeds=group.Select(u=>u.Speed).Distinct().ToArray();
+            var labels=new List<string>();
+            foreach(string speed in new[]{"fast","ultrafast"}){
+                if(speeds.Contains(speed) && rate.Multiplier(speed) is decimal factor)
+                    labels.Add((speed=="fast"?"Fast":"Ultrafast")+" ×"+factor.ToString("0.##",options.Culture));
+            }
+            if(labels.Count==0)return name;
+            if(speeds.Any(speed=>string.IsNullOrWhiteSpace(speed) || speed is "standard" or "default"))labels.Insert(0,"Standard");
+            return name+" / "+string.Join(" / ",labels);
         }
-        string models=string.Join(" · ",rows.GroupBy(ModelTag).OrderByDescending(g=>g.Sum(u=>u.Total))
-            .ThenBy(g=>g.Key,StringComparer.Ordinal).Select(g=>g.Key));
+        string models=string.Join(" · ",rows.GroupBy(u=>u.Model,StringComparer.OrdinalIgnoreCase).OrderByDescending(g=>g.Sum(u=>u.Total))
+            .ThenBy(g=>g.Key,StringComparer.Ordinal).Select(ModelTag));
         var money=new DisplayMoney(options,market);
         string speedNote=options.SpeedEstimateNote;
         string value=Usage.Count==0?T("暂无用量记录","No usage recorded yet"):
@@ -147,7 +170,8 @@ internal static class Data
           SELECT thread_id,model,confidence,sum(total),sum(input),sum(output),
             CASE WHEN count(cache_read)=count(*) THEN sum(cache_read) END,
             CASE WHEN count(cache_write)=count(*) THEN sum(cache_write) END,
-            speed,CASE WHEN count(reasoning)=count(*) THEN sum(reasoning) END,turn_id
+            speed,CASE WHEN count(reasoning)=count(*) THEN sum(reasoning) END,turn_id,
+            CASE WHEN count(effort)=count(*) AND min(effort)=max(effort) THEN min(effort) END
           FROM TokenLedger WHERE device_id=$dev {restrict} GROUP BY thread_id,model,confidence,speed,turn_id
           """;
         Stats Row(string key){if(!rows.TryGetValue(key,out var value))rows[key]=value=new();return value;}
@@ -156,7 +180,7 @@ internal static class Data
             string? speed=speeds.Resolve(thread,r.IsDBNull(10)?null:r.GetString(10),model,r.IsDBNull(8)?null:r.GetString(8));
             Row(thread).Usage.Add(new(model,r.GetString(2),r.GetInt64(3),r.GetInt64(4),r.GetInt64(5),
                 r.IsDBNull(6)?null:r.GetInt64(6),r.IsDBNull(7)?null:r.GetInt64(7),speed,
-                r.IsDBNull(9)?null:r.GetInt64(9)));
+                r.IsDBNull(9)?null:r.GetInt64(9),r.IsDBNull(11)?null:r.GetString(11)));
         }
         // Retain rows with timing but no attributable usage so a freshly created chat
         // still gets the same eight fields, with missing usage distinct from zero.

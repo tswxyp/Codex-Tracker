@@ -1,5 +1,10 @@
 # 变更记录
 
+## 1.4.8 · 在模型名称旁显示主要推理强度
+
+- 悬停卡的「模型区分」按每个模型已确认的 Token 用量，显示占比最高的一档推理强度，例如 GPT-6.3 Astra（Ultra）。并列或缺失记录可能影响排名时省略强度。
+- 同一模型的速度信息合并在同一个标签内。推理强度仅用于展示。
+
 ## 1.4.7 · 支持 GPT-6.3 Astra 成本估算
 
 - 悬停卡、项目盈亏和近期盈亏可直接使用已有的 GPT-6.3 Astra 用量记录。按 [OpenAI 公布的个人订阅权重](https://learn.chatgpt.com/docs/pricing?codex-pricing-plans=individual#token-rates)，每百万未缓存输入、缓存命中和输出分别计 200、10、1,000 credits，Fast 按 2 倍估算。周额度仍使用 Tracker 的固定换算值。
