@@ -63,6 +63,11 @@ internal sealed class Stats
         string speedNote=options.SpeedEstimateNote;
         string value=Usage.Count==0?T("暂无用量记录","No usage recorded yet"):
             !HasPlan?T("请在托盘设置订阅费用","Set the fee in the tray"):
+            rows.Length>0 && rows.All(u=>!CodexCreditRates.Rates.ContainsKey(u.Model) && !u.Model.Equals("UNKNOWN",StringComparison.OrdinalIgnoreCase))
+                ?T("该模型暂未支持成本估算","Cost estimates unavailable for this model"):
+            rows.Length>0 && rows.All(u=>CodexCreditRates.Rates.TryGetValue(u.Model,out var rate) &&
+                !string.IsNullOrWhiteSpace(u.Speed) && rate.Multiplier(u.Speed)==null)
+                ?T("无法确认该速度的成本倍率","Speed multiplier unavailable"):
             T("这条聊天的用量记录不全","Chat usage details incomplete");
         if(Value is {} estimate){
             string percent=estimate.Percent is >0m and <0.1m?"<0.1":estimate.Percent.ToString("0.#",CultureInfo.InvariantCulture);

@@ -87,6 +87,8 @@ internal static class TrayText
         [" (confirmed)"]=("（確認済み）"," (확인됨)"),
         ["Set the fee in the tray"]=("トレイで料金を設定","트레이에서 구독료 설정"),
         ["Chat usage details incomplete"]=("使用量の詳細が不足しています","사용량 세부 정보 부족"),
+        ["Cost estimates unavailable for this model"]=("このモデルのコストはまだ見積もれません","이 모델은 아직 비용 추정을 지원하지 않습니다"),
+        ["Speed multiplier unavailable"]=("この速度のコスト倍率は不明です","이 속도의 비용 배수를 확인할 수 없습니다"),
         ["Known portion · {0:N0} tokens unpriced"]=("判明分のみ・{0:N0} トークンは未算定","확인된 부분만 · 토큰 {0:N0}개 미산정"),
         ["{0}% of one week's allowance"]=("週の利用枠の {0}% 相当","주간 한도의 {0}%"),
         ["Unavailable"]=("取得できません","불러올 수 없음"),

@@ -1,5 +1,4 @@
 using Microsoft.Data.Sqlite;
-using CodexTracker.Billing;
 
 namespace CodexTracker.Tray;
 
@@ -9,6 +8,11 @@ internal sealed record CalibrationSample(string Model,string Effort,string Speed
     bool UnattributedUsage,QuotaIntervals.Interval Window)
 {
     internal const int PerSize=2, MaxPoints=3;
+    // The receiver has its own allowlist. Adding a local rate must not enable new uploads.
+    static readonly HashSet<string> AcceptedModels=new(StringComparer.OrdinalIgnoreCase){
+        "gpt-6.2-astra","gpt-6.2-sol","gpt-6-astra","gpt-6.1-sol","gpt-6.1-terra",
+        "gpt-6-sol","gpt-6-luna","gpt-5.6-sol","gpt-5.6-terra","gpt-5.6-luna"
+    };
     internal static List<CalibrationSample> Read(string path,string root,long consent,long cursor,int[] slots,
         TurnSpeeds speeds,CancellationToken stop)
     {
@@ -170,7 +174,7 @@ internal sealed record CalibrationSample(string Model,string Effort,string Speed
         bool taskOverlap=r.GetBoolean(10),unattributedUsage=r.GetBoolean(11);
         if(activeSessions!=1 || taskOverlap || unattributedUsage)return null;
         string model=r.GetString(0),effort=r.IsDBNull(1)?"unknown":r.GetString(1),speed=r.IsDBNull(2)?"unknown":r.GetString(2);
-        if(!CodexCreditRates.Rates.ContainsKey(model) ||
+        if(!AcceptedModels.Contains(model) ||
             effort is not ("none" or "minimal" or "low" or "medium" or "high" or "xhigh" or "max" or "ultra" or "unknown") ||
             speed is not ("standard" or "fast" or "ultrafast" or "unknown"))return null;
         var sample=new CalibrationSample(model.ToLowerInvariant(),effort,speed,r.GetInt64(3),r.GetInt64(4),

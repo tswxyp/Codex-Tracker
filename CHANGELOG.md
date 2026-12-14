@@ -1,5 +1,10 @@
 # 变更记录
 
+## 1.4.7 · 支持 GPT-6.3 Astra 成本估算
+
+- 悬停卡、项目盈亏和近期盈亏可直接使用已有的 GPT-6.3 Astra 用量记录。按 [OpenAI 公布的个人订阅权重](https://learn.chatgpt.com/docs/pricing?codex-pricing-plans=individual#token-rates)，每百万未缓存输入、缓存命中和输出分别计 200、10、1,000 credits，Fast 按 2 倍估算。周额度仍使用 Tracker 的固定换算值。
+- 卡片分别提示模型暂未支持、速度倍率无法确认和用量明细缺失。
+
 ## 1.4.6 · 核对同名会话
 
 - 遇到同名提示时，在 Codex 侧栏点开目标会话，再将鼠标停在选中的行。Tracker 会核对这次切换对应的会话 ID、设备和目录标题，再显示这条会话的统计。
