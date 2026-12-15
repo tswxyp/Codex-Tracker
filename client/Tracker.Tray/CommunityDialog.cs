@@ -59,10 +59,13 @@ internal sealed class CommunityDialog:Form
                     };
                     label=link;
                 }else label=new Label{Text=part};
-                label.AutoSize=true;label.Anchor=AnchorStyles.Left;label.Margin=Padding.Empty;label.UseMnemonic=false;
+                // A partial LinkLabel uses GDI+. Match it on both sides of the star.
+                label.UseCompatibleTextRendering=true;
+                label.AutoSize=true;label.Anchor=AnchorStyles.Top|AnchorStyles.Left;label.Margin=Padding.Empty;label.UseMnemonic=false;
                 return label;
             }
-            var star=new PictureBox{Size=new Size(17,17),Anchor=AnchorStyles.None,Margin=new Padding(2,0,2,0),
+            // Align the star with the visible glyphs, above the line's descender space.
+            var star=new PictureBox{Size=new Size(15,15),Anchor=AnchorStyles.None,Margin=new Padding(1,0,1,4),
                 AccessibleRole=AccessibleRole.Graphic,AccessibleName=T("五角星","Star")};
             star.Paint+=(_,e)=>DrawStar(e.Graphics,star.ClientSize);
             row.Controls.Add(StarText(parts[0]),0,0);
