@@ -5,13 +5,16 @@ using Microsoft.Data.Sqlite;
 namespace CodexTracker.Tray;
 
 internal sealed record Usage(string Model,string Confidence,long Total,long Input,long Output,long? Read,long? Write,string? Speed=null,long? Reasoning=null,string? Effort=null);
-internal sealed record CardField(string Label,string Value,int ProfitSign=0,bool ModelTags=false,string? Note=null);
+internal sealed record ProjectSummary(string Name,int Chats,int WithUsage);
+internal sealed record CardHeading(string Name,string Detail);
+internal sealed record CardField(string Label,string Value,int ProfitSign=0,bool ModelTags=false,string? Note=null,CardHeading? Heading=null);
 internal sealed class Stats
 {
     internal List<Usage> Usage {get;}=[];
     internal WeeklyEstimate? Value;
     internal bool HasPlan;
     internal ProjectFigures Project=new();
+    internal ProjectSummary? Summary;
     internal MoneyAmount[]? ChatIncome;
     IEnumerable<Usage> Known=>Usage.Where(u=>u.Confidence is "OBSERVED" or "DERIVED");
     internal long? Total=>Known.Any()?Known.Sum(u=>u.Total):null;
@@ -61,7 +64,11 @@ internal sealed class Stats
         long input=rows.Sum(u=>u.Input);
         string Tokens(long number)=>number.ToString("N0",options.Culture);
         string total=Total is long n?Tokens(n):blank;
-        if(Partial>0 && Total.HasValue)total+="\n"+T("（已确认）"," (confirmed)").Trim();
+        bool missingChats=Summary is {} coverage && coverage.WithUsage<coverage.Chats;
+        if((Partial>0 || missingChats) && Total.HasValue)total+="\n"+T("（已确认）"," (confirmed)").Trim();
+        CardHeading? heading=Summary is {} projectInfo?new(projectInfo.Name,missingChats?
+            options.Format("本机已统计 {0}/{1} 个会话","Local usage · {0}/{1} chats",projectInfo.WithUsage,projectInfo.Chats):
+            options.Format("本机 {0} 个会话","Local chats · {0}",projectInfo.Chats)):null;
         string hit=blank;
         if(input>0 && rows.All(u=>u.Read.HasValue))
             hit=(100m*rows.Sum(u=>u.Read!.Value)/input).ToString("0.##",options.Culture)+"%";
@@ -91,6 +98,7 @@ internal sealed class Stats
             rows.Length>0 && rows.All(u=>CodexCreditRates.Rates.TryGetValue(u.Model,out var rate) &&
                 !string.IsNullOrWhiteSpace(u.Speed) && rate.Multiplier(u.Speed)==null)
                 ?T("无法确认该速度的成本倍率","Speed multiplier unavailable"):
+            Summary!=null?T("项目用量记录不全","Project usage details incomplete"):
             T("这条聊天的用量记录不全","Chat usage details incomplete");
         if(Value is {} estimate){
             string percent=estimate.Percent is >0m and <0.1m?"<0.1":estimate.Percent.ToString("0.#",CultureInfo.InvariantCulture);
@@ -104,17 +112,19 @@ internal sealed class Stats
         CardField Profit(string label,decimal? net,string? note=null)=>new(label,money.Format(net,signed:true),
             Math.Sign(decimal.Round((net??0)*Money.Scale(options.DisplayCurrency),0)),Note:net.HasValue?note:null);
         var result=new List<CardField>{
-            new(T("累计消耗 Token","Total tokens"),total),
-            new(T("对应成本","Attributed cost"),value),
+            new(T("累计消耗 Token","Total tokens"),total,Heading:heading),
+            new(missingChats && Value!=null?T("已知部分成本","Partial cost"):T("对应成本","Attributed cost"),value),
             new(T("输入","Input"),rows.Length>0?Tokens(input):blank),
             new(T("输出","Output"),rows.Length>0?Tokens(rows.Sum(u=>u.Output)):blank,
                 Note:rows.Length>0 && rows.All(u=>u.Reasoning.HasValue)?
                     options.Format("其中推理 {0:N0}","{0:N0} reasoning",rows.Sum(u=>u.Reasoning!.Value)):null),
             new(T("缓存命中率","Cache hit rate"),hit),
-            new(T("模型区分","Models"),models.Length>0?models:blank,ModelTags:models.Length>0),
-            new(T("本会话收入","Chat income"),ChatIncome==null?missing:money.Format(received)),
-            Profit(T("会话预估盈亏","Estimated chat profit / loss"),Value is {UnpricedTokens:0} cost?received-money.Convert(cost.Cost):null)
+            new(T("模型区分","Models"),models.Length>0?models:blank,ModelTags:models.Length>0)
         };
+        if(Summary==null){
+            result.Add(new(T("本会话收入","Chat income"),ChatIncome==null?missing:money.Format(received)));
+            result.Add(Profit(T("会话预估盈亏","Estimated chat profit / loss"),Value is {UnpricedTokens:0} cost?received-money.Convert(cost.Cost):null));
+        }
         if(Project.Income is {} project){
             result.Add(new(project.FromChats?T("项目已录收入","Recorded project income"):T("本项目收入","Project income"),
                 money.Format(money.Sum(project.ByCurrency))));
@@ -136,6 +146,18 @@ internal sealed class Stats
 internal static class Data
 {
     static Data()=>SQLitePCL.raw.SetProvider(new SQLitePCL.SQLite3Provider_winsqlite3());
+    internal static SqliteConnection? OpenDesktopSettings(string root)
+    {
+        string path=Path.Combine(root,".codex-global-state.sqlite");
+        using var file=TitleCatalog.OpenSide(path,true);
+        if(file==null)return null;
+        // A read-only SQLite connection can still create a shared-memory sidecar
+        // for a WAL database. Only open the desktop's rollback-journal format.
+        Span<byte> header=stackalloc byte[20];
+        file.ReadExactly(header);
+        if(header[18]!=1 || header[19]!=1)throw new InvalidDataException("Unsupported desktop settings journal.");
+        return Open(path,SqliteOpenMode.ReadOnly);
+    }
     internal static SqliteConnection Open(string path,SqliteOpenMode mode)
     {
         var db=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=path,Mode=mode,Pooling=false,DefaultTimeout=1}.ToString());

@@ -44,7 +44,7 @@ cd Codex-Tracker
 </details>
 
 1. Right-click the Tracker icon in the Windows notification area. Select **Enter subscription fee**, choose the currency you were billed in and enter what you actually pay each month. You can also enable launch at Windows sign-in.
-2. Hover over a chat title in the Codex sidebar. On the first run, figures appear as Tracker reads your history in the background. The card follows the light or dark appearance of the sidebar.
+2. Hover over a **chat title** to see that chat, or a **project name** to see all local chats assigned to it, even when the project is collapsed. Figures appear as Tracker reads your history. The card follows the light or dark appearance of the sidebar.
 3. Select **Enter chat income** or **Enter project income** on the card. Add the amount and payment date for each instalment. A project uses its own recorded income if entered. Otherwise, it adds up receipts from its chats. Each payment is counted once.
 
 ## What you can see
@@ -53,7 +53,7 @@ cd Codex-Tracker
 | --- | --- |
 | What used the tokens? | The hover card shows total, input and output tokens, cache hit rate and models used. Reasoning tokens are already included in output. |
 | How much did unpaid work cost? | The card shows both chat and project profit, with a separate figure for the cost of chats with no revenue. |
-| What did I earn this month? | Open **Recent profit and loss** on a card for that chat, or double-click the tray icon for all local chats. See a trend and daily breakdown for 7, 30 or 90 days, the current month or a custom range. |
+| What did I earn this month? | Open **Recent profit and loss** on a project or chat card to see its results, or double-click the tray icon for all local chats. See a trend and daily breakdown for 7, 30 or 90 days, the current month or a custom range. |
 | Can I use my own language and currency? | The app supports English, Simplified Chinese, Japanese and Korean, and 11 display currencies. Use Windows defaults or choose your own. Reports have their own currency selector. |
 
 Reports count income on the **payment date** and costs on the **usage date**. Receipts without a date appear in lifetime totals. Add the payment date to include them in a date-range report.

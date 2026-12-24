@@ -8,7 +8,7 @@ namespace CodexTracker.Tray;
 // for the monitor that contains the Codex row. Only the finished frame reaches the HWND.
 internal sealed class NativeHoverCard:IDisposable
 {
-    sealed record Run(string Text,Font Font,Color Color,RectangleF Box,bool Right);
+    sealed record Run(string Text,Font Font,Color Color,RectangleF Box,bool Right,bool SingleLine=false);
     readonly List<Run> runs=[];
     readonly List<RectangleF> tags=[];
     readonly List<int> dividers=[];
@@ -24,6 +24,7 @@ internal sealed class NativeHoverCard:IDisposable
     readonly Font label,detail,figure,number,amount,note,tag,buttonFont,icon;
     internal Padding Shadow {get;}
     internal Rectangle Actions {get;}
+    internal Rectangle CloseButton {get;}
     int P(int dip)=>OverlayLayout.Px(dip,dpi);
     Font Face(string family,int size,FontStyle style=FontStyle.Regular){
         var font=new Font(family,Math.Max(1,size*dpi/96f),style,GraphicsUnit.Pixel);fonts.Add(font);return font;
@@ -54,13 +55,24 @@ internal sealed class NativeHoverCard:IDisposable
             int h=H(text,font,w);
             runs.Add(new(text,font,color,new(x,y,Math.Max(1,w),h),alignRight));return y+h;
         }
+        CloseButton=new(width-P(36),P(11),P(26),P(26));
+        int firstLineRight=CloseButton.Left-P(6);
         int y=P(17);
         if(fields.Length==1){
-            y=Text(fields[0].Label,detail,ink,pad,y,inner)+P(6);
+            y=Math.Max(CloseButton.Bottom,Text(fields[0].Label,detail,ink,pad,y,firstLineRight-pad))+P(6);
             bodyHeight=Text(fields[0].Value,label,muted,pad,y,inner)+P(16);return;
         }
+        if(fields[0].Heading is {} heading){
+            int available=Math.Max(1,firstLineRight-pad);
+            int countWidth=Math.Max(1,Math.Min(available*2/3,W(heading.Detail,note)+P(3)));
+            int titleWidth=Math.Max(1,available-countWidth-gap);
+            int h=H("Ag",detail,titleWidth);
+            runs.Add(new(heading.Name,detail,ink,new(pad,y,titleWidth,h+P(3)),false,SingleLine:true));
+            y=Math.Max(y+h,Text(heading.Detail,note,muted,firstLineRight-countWidth,y+P(1),countWidth,true))+P(12);
+        }
         var theme=new FinanceTheme(dark,redGain);
-        int labelEnd=Math.Max(Text(fields[0].Label,label,muted,pad,y,leftWidth),Text(fields[1].Label,label,muted,rightX,y,rightWidth));
+        int costLabelWidth=fields[0].Heading==null?firstLineRight-rightX:rightWidth;
+        int labelEnd=Math.Max(Text(fields[0].Label,label,muted,pad,y,leftWidth),Text(fields[1].Label,label,muted,rightX,y,costLabelWidth));
         int Header(int i,int x,int cell){
             string[] parts=fields[i].Value.Split('\n',2);
             string main=parts[0],prefix="";
@@ -141,7 +153,7 @@ internal sealed class NativeHoverCard:IDisposable
         g.PageUnit=GraphicsUnit.Pixel;g.SmoothingMode=SmoothingMode.AntiAlias;
         g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
     }
-    internal Bitmap Render(Size body,bool actions){
+    internal Bitmap Render(Size body,bool actions,bool showClose,bool closeHovered){
         var bitmap=new Bitmap(body.Width+Shadow.Horizontal,body.Height+Shadow.Vertical,PixelFormat.Format32bppPArgb);
         bitmap.SetResolution(dpi,dpi);
         using var g=Graphics.FromImage(bitmap);Prepare(g);g.Clear(Color.Transparent);
@@ -171,9 +183,20 @@ internal sealed class NativeHoverCard:IDisposable
             int d=P(5);g.FillEllipse(dot,box.X+P(7),box.Y+(box.Height-d)/2,d,d);
         }
         foreach(int y in dividers)g.DrawLine(line,P(18),y,body.Width-P(18),y);
+        using var single=new StringFormat(left){FormatFlags=StringFormatFlags.NoWrap,Trimming=StringTrimming.EllipsisCharacter};
         foreach(var run in runs){
             using var brush=new SolidBrush(run.Color);
-            g.DrawString(run.Text,run.Font,brush,run.Box,run.Right?right:left);
+            g.DrawString(run.Text,run.Font,brush,run.Box,run.SingleLine?single:run.Right?right:left);
+        }
+        if(showClose){
+            // Use a larger hit target than the glyph and keep it crisp at fractional DPI.
+            float x=CloseButton.Left+CloseButton.Width/2f,y=CloseButton.Top+CloseButton.Height/2f;
+            float scale=dpi/96f,r=10*scale,d=4*scale;
+            using var fill=new SolidBrush(Color.FromArgb(closeHovered?(dark?36:24):(dark?16:10),ink));
+            g.FillEllipse(fill,x-r,y-r,2*r,2*r);
+            using var stroke=new Pen(closeHovered?ink:muted,Math.Max(1,1.45f*scale)){StartCap=LineCap.Round,EndCap=LineCap.Round};
+            g.DrawLine(stroke,x-d,y-d,x+d,y+d);
+            g.DrawLine(stroke,x+d,y-d,x-d,y+d);
         }
         if(actions && buttons!=null)DrawActions(g,buttons,body.Width,line);
         using var border=new Pen(outline,Math.Max(1,dpi/96f));
@@ -208,8 +231,8 @@ internal sealed class NativeHoverCard:IDisposable
             }
             g.DrawString(text,buttonFont,fg,new RectangleF(x+iconSize+gap,rect.Y,tw,rect.Height),center);
         }
-        Button(areas.Chat,buttons.Chat,true);
-        if(buttons.Project!=null)Button(areas.Project,buttons.Project,false);
+        if(buttons.Chat!=null)Button(areas.Chat,buttons.Chat,true);
+        if(buttons.Project!=null)Button(areas.Project,buttons.Project,buttons.Chat==null);
         g.DrawLine(line,1,areas.Report.Top-P(3),cardWidth-1,areas.Report.Top-P(3));
         using var trailing=new StringFormat(center){Alignment=StringAlignment.Far};
         g.DrawString(buttons.Report,buttonFont,accentBrush,areas.Report,trailing);

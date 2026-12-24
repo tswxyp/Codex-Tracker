@@ -18,7 +18,7 @@ internal sealed class ProfitReportForm:Form
     readonly ProfitChart chart;
     readonly System.Windows.Forms.Timer update=new(){Interval=1500};
     readonly SemaphoreSlim reader=new(1);
-    readonly string? threadId;
+    readonly string? threadId,projectId;
     ProfitReportData? snapshot;
     DisplayMoney? money;
     bool changing,loading;
@@ -35,7 +35,8 @@ internal sealed class ProfitReportForm:Form
     {
         db=database;this.root=root;this.settings=settings;this.market=market;this.options=options;
         reportDisplay=options;
-        threadId=source?.Id;
+        if(source?.Row.IsProject==true)projectId=source.Id;
+        else threadId=source?.Id;
         theme=new(dark,options.RedGain);chart=new(theme,options){Dock=DockStyle.Fill};
         Text=T("近期盈亏","Recent profit and loss");Font=new("Segoe UI",10);
         Icon=Icon.ExtractAssociatedIcon(Environment.ProcessPath!);
@@ -141,12 +142,12 @@ internal sealed class ProfitReportForm:Form
             await reader.WaitAsync(token);
             ProfitReportData result;
             try{
-                result=await Task.Run(()=>ProfitReportData.Read(db,root,settings,first,last,token,threadId),token);
+                result=await Task.Run(()=>ProfitReportData.Read(db,root,settings,first,last,token,threadId,projectId),token);
             }finally{reader.Release();}
             if(token.IsCancellationRequested || IsDisposed)return;
             snapshot=result;loadedRange=(first,last);Render();
         }catch(OperationCanceledException) when(token.IsCancellationRequested){ }
-        catch(Exception e) when(e is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException or System.Text.Json.JsonException or InvalidOperationException){
+        catch(Exception e) when(e is IOException or InvalidDataException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException or System.Text.Json.JsonException or InvalidOperationException){
             if(!token.IsCancellationRequested && !IsDisposed)notice.Text=T("读取收支记录失败，稍后会自动重试。","Could not load financial records. Retrying shortly.");
         }finally{
             if(request==job){request=null;loading=false;refreshAt=Environment.TickCount64+(snapshot==null?10000:60000);}

@@ -26,6 +26,9 @@ internal static class OverlayLayout
     }
 }
 
+// Coordinates relative to the card face, excluding the translucent shadow.
+internal readonly record struct CardTargets(Rectangle Close,Rectangle Footer);
+
 internal sealed class Overlay:Form
 {
     internal const int Styles=0x80000|0x20|0x08000000|0x80;
@@ -126,13 +129,13 @@ internal sealed class Overlay:Form
     Size regionSize;
     int regionDpi;
     NativeHoverCard? card;
-    bool showingActions;
+    bool showingActions,showingClose,closeHovered;
     int designDpi,monitorDpi;
     Size workSize;
     internal Rectangle CardBounds {get;private set;}
     internal int CardDpi=>designDpi;
 
-    internal Rectangle PlaceCard(nint owner,Rectangle row,Rectangle work,int dpi,CardField[] content,bool dark,string language,
+    internal CardTargets PlaceCard(nint owner,Rectangle row,Rectangle work,int dpi,CardField[] content,bool dark,string language,
         IncomeButtons? buttons=null,IReadOnlyList<ChatRow>? protectedRows=null,bool redProfit=false)
     {
         int width=Math.Min(OverlayLayout.Px(374,dpi),Math.Max(1,work.Width-2*OverlayLayout.Px(12,dpi)));
@@ -152,21 +155,27 @@ internal sealed class Overlay:Form
             Math.Max(1,work.Height-shadow.Vertical));
         Rectangle Layout(bool actions)=>OverlayLayout.Detail(row,room,card.BodySize(actions),dpi);
         var body=Layout(buttons!=null);
-        Rectangle footer=Rectangle.Empty;
-        if(buttons!=null){
-            var area=card.Actions;area.Offset(body.Location);
-            if(body.Contains(area) && protectedRows?.Any(r=>r.Bounds.IntersectsWith(area))!=true)footer=area;
-            else body=Layout(false);
+        bool Safe(Rectangle area){
+            area.Offset(body.Location);
+            return body.Contains(area) && !row.IntersectsWith(area) &&
+                protectedRows?.Any(r=>r.Bounds.IntersectsWith(area))!=true;
         }
+        bool show=buttons!=null && Safe(card.Actions);
+        if(buttons!=null && !show)body=Layout(false);
+        bool close=Safe(card.CloseButton);
+        var pointer=Cursor.Position;
+        bool hovered=close && card.CloseButton.Contains(pointer.X-body.Left,pointer.Y-body.Top);
+        var targets=new CardTargets(close?card.CloseButton:Rectangle.Empty,show?card.Actions:Rectangle.Empty);
         CardBounds=body;
         var window=new Rectangle(body.Left-shadow.Left,body.Top-shadow.Top,body.Width+shadow.Horizontal,body.Height+shadow.Vertical);
-        bool show=!footer.IsEmpty;
-        if(showingActions!=show){showingActions=show;frameDirty=true;}
+        if(showingActions!=show || showingClose!=close || closeHovered!=hovered){
+            showingActions=show;showingClose=close;closeHovered=hovered;frameDirty=true;
+        }
         if(Region!=null){var old=Region;Region=null;old.Dispose();regionSize=Size.Empty;frameDirty=true;}
         if(Bounds!=window){Bounds=window;frameDirty=true;}
-        if(!frameDirty && Visible){Native.KeepAbove(Handle,owner,owner);return footer;}
-        using var frame=card.Render(body.Size,show);
-        return PresentFrame(owner,window,frame)?footer:Rectangle.Empty;
+        if(!frameDirty && Visible){Native.KeepAbove(Handle,owner,owner);return targets;}
+        using var frame=card.Render(body.Size,show,close,hovered);
+        return PresentFrame(owner,window,frame)?targets:default;
     }
     protected override void Dispose(bool disposing)
     {

@@ -4,18 +4,30 @@ using System.Runtime.InteropServices;
 
 namespace CodexTracker.Tray;
 
-internal sealed record DisplayData(TitleCatalog Catalog,Dictionary<string,Stats> Stats,long ReadAt);
+internal sealed record DisplayData(TitleCatalog Catalog,Dictionary<string,Stats> Stats,long ReadAt)
+{
+    internal Dictionary<string,ProjectMatch> Projects {get;init;}=new(StringComparer.Ordinal);
+    internal bool ProjectsUnavailable {get;init;}
+}
+internal sealed record ProjectMatch(Stats? Summary=null,bool Ambiguous=false);
 internal sealed record BoundRow(ChatRow Row,string Id,Stats Stats);
 internal static class Binding
 {
     internal static List<BoundRow> Rows(IEnumerable<ChatRow> rows,DisplayData data,CloudIndex? cloud=null)
     {
         var result=new List<BoundRow>();
-        foreach(var group in rows.GroupBy(x=>x.Name,StringComparer.Ordinal))
+        foreach(var group in rows.GroupBy(x=>(x.IsProject,x.Name)))
         {
             bool duplicate=group.Count()>1;
             foreach(var row in group){
-                if(!row.HitVerified || (cloud??CloudIndex.Empty).Match(row,data.Catalog,duplicate).BlocksLocal)continue;
+                if(!row.HitVerified)continue;
+                if(row.IsProject){
+                    if(!duplicate && row.Kind==SidebarKind.Project && !row.CloudIndicator && row.TaskId==null &&
+                        data.Projects.GetValueOrDefault(row.Name)?.Summary is {Project.Project: {} project} summary)
+                        result.Add(new(row,project,summary));
+                    continue;
+                }
+                if((cloud??CloudIndex.Empty).Match(row,data.Catalog,duplicate).BlocksLocal)continue;
                 if(data.Catalog.LocalId(row,duplicate) is {} id && data.Stats.TryGetValue(id,out var stats))
                     result.Add(new(row,id,stats));
             }
@@ -40,7 +52,7 @@ internal sealed class TrayHost:ApplicationContext
     Sidebar? locator;
     long invalidatedAt,lastFrameReceived;
     long locatorEpoch=-1;
-    (string Name,ChatIdentity? Selected)[] requestedRows=[];
+    (string Name,ChatIdentity? Selected,SidebarKind Kind)[] requestedRows=[];
     long focusVersion;
     readonly NotifyIcon icon;
     readonly DesktopUpdates updates;
@@ -116,6 +128,9 @@ internal sealed class TrayHost:ApplicationContext
         icon.DoubleClick+=(_,_)=>OpenReport();
         icon.BalloonTipClicked+=(_,_)=>{if(updateBalloon)UpdateClicked();else EditSubscription();};
         incomeActions.EditRequested+=EditFromCard;
+        // The close target is always outside the sidebar rows. Dropping the anchor
+        // ends this hover, and the very next row entry can open a new card.
+        incomeActions.DismissRequested+=HideAll;
         menu.Opening+=(_,_)=>{
             using var key=Registry.CurrentUser.OpenSubKey(DesktopUpdates.LoginKey);
             login.Checked=string.Equals(key?.GetValue(DesktopUpdates.LoginValue) as string,DesktopUpdates.LoginCommand,StringComparison.OrdinalIgnoreCase);
@@ -335,7 +350,7 @@ internal sealed class TrayHost:ApplicationContext
     }
     void EditIncome(bool chat,BoundRow source)
     {
-        if(editingIncome)return;
+        if(editingIncome || (chat && source.Row.IsProject))return;
         editingIncome=true;
         HideAll();
         try{
@@ -343,13 +358,16 @@ internal sealed class TrayHost:ApplicationContext
             if(!chat){
                 if(source.Stats.Project.Project is not string project)return;
                 var projects=LocalProjects.Read(root);
-                if(projects.ByThread.GetValueOrDefault(source.Id)!=project || !projects.Items.TryGetValue(project,out var item))return;
+                if(!projects.Items.TryGetValue(project,out var item))return;
+                if(source.Row.IsProject){
+                    if(source.Id!=project || projects.ByName.GetValueOrDefault(source.Row.Name)!=project)return;
+                }else if(projects.ByThread.GetValueOrDefault(source.Id)!=project)return;
                 entry=item.Id;name=item.Name;
             }
             using var form=new IncomeDialog(entry,name,settingsStore,options,chat);
             new FinanceTheme(FinanceTheme.SystemDark(),options.RedGain).Apply(form);
             if(form.ShowDialog()==DialogResult.OK){data=null;discardRead=reading!=null;nextData=0;HideAll();}
-        }catch(Exception e) when(e is IOException or SqliteException or System.Text.Json.JsonException or UnauthorizedAccessException or InvalidOperationException){
+        }catch(Exception e) when(e is IOException or InvalidDataException or SqliteException or System.Text.Json.JsonException or UnauthorizedAccessException or InvalidOperationException){
             MessageBox.Show(T("暂时无法读取收入记录，请稍后重试。","Could not read income records. Please try again."),"Codex Tracker");
         }finally{editingIncome=false;}
     }
@@ -397,6 +415,10 @@ internal sealed class TrayHost:ApplicationContext
     }
     bool OverRows(Point point)
     {
+        // The bounding box of rows with different widths can include an action
+        // without touching any actual row. Let its click finish before hiding.
+        if(incomeActions.Visible && incomeActions.Bounds.Contains(point) &&
+            incomeActions.Region?.IsVisible(incomeActions.PointToClient(point))==true)return false;
         var rows=frame?.Rows;
         return rows is {Count:>0} && Rectangle.Union(rows[0].Bounds,rows[^1].Bounds).Contains(point);
     }
@@ -437,8 +459,8 @@ internal sealed class TrayHost:ApplicationContext
         var snapshot=cloudCatalog;
         var currentCatalog=snapshot!=null && now-snapshot.At<=10000?snapshot.Catalog:null;
         var pointer=Cursor.Position;
-        bool readingCard=(detail.Visible && detail.CardBounds.Contains(pointer)) ||
-            frame?.Rows.Any(row=>row.HitVerified && row.Bounds.Contains(pointer))==true;
+        bool readingCard=(detail.Visible && shownRow?.Row.IsProject==false && detail.CardBounds.Contains(pointer)) ||
+            frame?.Rows.Any(row=>!row.IsProject && row.HitVerified && row.Bounds.Contains(pointer))==true;
         cloud.Tick(target,readingCard,currentCatalog?.ActiveCloudHost,now);
         if(Control.MouseButtons.HasFlag(MouseButtons.Left) && OverRows(Cursor.Position)){frame=null;invalidatedAt=now;HideAll();return;}
         if(target!=0 && locating==null && now>=nextLocate)
@@ -456,16 +478,17 @@ internal sealed class TrayHost:ApplicationContext
         if(target!=0 && frame?.Window==target && reading==null)
         {
             var rows=frame.Rows.ToArray();
-            var keys=rows.Select(x=>(x.Name,x.SelectedIdentity)).ToArray();
+            var keys=rows.Select(x=>(x.Name,x.SelectedIdentity,x.Kind)).ToArray();
             if(now>=nextData || !requestedRows.SequenceEqual(keys))
             {
                 requestedRows=keys;
                 reading=Task.Run(()=>{
                     var catalog=catalogCache.Read(root);
                     cloudCatalog=new(catalog,Environment.TickCount64);
-                    var ids=rows.GroupBy(r=>r.Name,StringComparer.Ordinal)
+                    var ids=rows.Where(r=>!r.IsProject).GroupBy(r=>r.Name,StringComparer.Ordinal)
                         .SelectMany(group=>group.Select(row=>catalog.LocalId(row,group.Count()>1))).OfType<string>().Distinct().ToArray();
-                    return SidebarData.Read(root,database,catalog,ids,settingsStore);
+                    var projects=rows.Where(r=>r.Kind==SidebarKind.Project && !r.CloudIndicator && r.TaskId==null).Select(r=>r.Name);
+                    return SidebarData.Read(root,database,catalog,ids,settingsStore,projects);
                 });
             }
         }
@@ -502,8 +525,18 @@ internal sealed class TrayHost:ApplicationContext
     }
     CardField Notice(ChatRow row,SidebarFrame frame,DisplayData? fresh)
     {
+        bool duplicate=frame.Rows.Count(item=>item.Name==row.Name && item.IsProject==row.IsProject)>1;
+        if(row.IsProject){
+            string heading=T("项目汇总","Project summary");
+            var project=fresh?.Projects.GetValueOrDefault(row.Name);
+            if(duplicate || row.Kind==SidebarKind.AmbiguousProject || project?.Ambiguous==true)
+                return new(heading,T("有同名项目，无法确认当前项目的用量。","Projects share this name. Usage cannot be matched safely."));
+            if(fresh?.ProjectsUnavailable==true)return new(heading,T("暂时无法读取","Unavailable"));
+            if(project==null && !row.CloudIndicator && row.TaskId==null)
+                return new(heading,T("正在读取本机项目记录。","Reading local project records."));
+            return new(heading,T("本机没有可核对的项目记录。","No matching local project record is available."));
+        }
         string label=T("会话统计","Chat statistics");
-        bool duplicate=frame.Rows.Count(item=>item.Name==row.Name)>1;
         var snapshot=cloudCatalog;
         var catalog=snapshot!=null && Environment.TickCount64-snapshot.At<=10000?snapshot.Catalog:fresh?.Catalog;
         var match=cloud.Index.Match(row,catalog,duplicate);
@@ -562,17 +595,12 @@ internal sealed class TrayHost:ApplicationContext
         bool dark=RowColor(hot.Bounds).GetBrightness()<.5f;
         var match=matches.FirstOrDefault(item=>item.Row==hot);
         shownRow=(hot,match);
-        if(match==null){
-            incomeActions.Hide();
-            detail.PlaceCard(f.Window,hot.Bounds,work,f.Dpi,[Notice(hot,f,fresh)],dark,options.UiLanguage);
-            return;
-        }
-        var buttons=new IncomeButtons(T("填写会话收入","Enter chat income"),
+        var buttons=match==null?null:new IncomeButtons(hot.IsProject?null:T("填写会话收入","Enter chat income"),
             match.Stats.Project.Project!=null?T("填写项目收入","Enter project income"):null,
             T("近期盈亏","Recent profit and loss"),match.Stats.HasPlan?null:T("输入订阅费用","Enter subscription fee"));
-        var footer=detail.PlaceCard(f.Window,hot.Bounds,work,f.Dpi,match.Stats.Fields(options,marketRates),dark,options.UiLanguage,buttons,f.Rows,options.RedGain);
-        if(!footer.IsEmpty)incomeActions.Place(detail,f.Window,footer,detail.CardDpi,buttons);
-        else incomeActions.Hide();
+        CardField[] fields=match==null?[Notice(hot,f,fresh)]:match.Stats.Fields(options,marketRates);
+        var targets=detail.PlaceCard(f.Window,hot.Bounds,work,f.Dpi,fields,dark,options.UiLanguage,buttons,f.Rows,options.RedGain);
+        incomeActions.Place(detail,f.Window,targets,buttons,T("关闭","Close"));
     }
     static bool InCardGap(Point point,Rectangle row,Rectangle card)
     {

@@ -32,16 +32,9 @@ internal sealed record DesktopRoute(string Owner,ChatIdentity? Chat)
 
     internal static DesktopRoute? Read(string root)
     {
-        string path=Path.Combine(root,".codex-global-state.sqlite");
         try{
-            using var file=TitleCatalog.OpenSide(path,true);
-            if(file==null)return null;
-            // The desktop settings database currently uses rollback journaling.
-            // Decline WAL format rather than opening or creating its shared-memory sidecar.
-            Span<byte> header=stackalloc byte[20];
-            file.ReadExactly(header);
-            if(header[18]!=1 || header[19]!=1)return null;
-            using var db=Data.Open(path,SqliteOpenMode.ReadOnly);
+            using var db=Data.OpenDesktopSettings(root);
+            if(db==null)return null;
             using var read=db.BeginTransaction(deferred:true);
             using var query=db.CreateCommand();
             query.Transaction=read;
@@ -71,7 +64,7 @@ internal sealed record DesktopRoute(string Owner,ChatIdentity? Chat)
                     acc.Length>0 && user.Length>0)accountHost=$"chatgpt:{acc}:{user}";
             }
             return new(owner,Parse(route,accountHost));
-        }catch(Exception e) when(e is IOException or UnauthorizedAccessException or SqliteException or JsonException or InvalidOperationException){
+        }catch(Exception e) when(e is IOException or InvalidDataException or UnauthorizedAccessException or SqliteException or JsonException or InvalidOperationException){
             return null;
         }
     }

@@ -5,18 +5,21 @@ using static Interop.UIAutomationClient.TreeScope;
 
 namespace CodexTracker.Tray;
 
+internal enum SidebarKind { Chat, Project, AmbiguousProject }
 internal sealed record ChatRow(string Name, Rectangle Bounds, Rectangle[] Actions, bool Current, int? TimeLeft=null, bool HitVerified=true,
-    string? TaskId=null, string? ProjectLabel=null, bool CloudIndicator=false,ChatIdentity? SelectedIdentity=null)
+    string? TaskId=null, string? ProjectLabel=null, bool CloudIndicator=false,ChatIdentity? SelectedIdentity=null,SidebarKind Kind=SidebarKind.Chat)
 {
-    internal bool SameAnchor(ChatRow other)=>Name==other.Name && Bounds==other.Bounds && Current==other.Current &&
-        TaskId==other.TaskId && ProjectLabel==other.ProjectLabel && CloudIndicator==other.CloudIndicator && SelectedIdentity==other.SelectedIdentity;
+    internal bool IsProject=>Kind!=SidebarKind.Chat;
+    internal RowAnchor Anchor=>new(Name,Bounds,Current,TaskId,ProjectLabel,CloudIndicator,Kind);
+    internal bool SameAnchor(ChatRow other)=>Anchor==other.Anchor && SelectedIdentity==other.SelectedIdentity;
 }
+internal readonly record struct RowAnchor(string Name,Rectangle Bounds,bool Current,string? TaskId,string? ProjectLabel,bool Cloud,SidebarKind Kind);
 internal sealed record SidebarFrame(nint Window,Rectangle WindowBounds,int Dpi,List<ChatRow> Rows,int Candidates,int ScrollAncestors,long Started);
 
 internal sealed class Sidebar
 {
-    readonly Dictionary<(string,Rectangle,bool,string?,string?,bool),long> verified=new();
-    (string,Rectangle,bool,string?,string?,bool)[] lastLayout=[];
+    readonly Dictionary<RowAnchor,long> verified=new();
+    RowAnchor[] lastLayout=[];
     internal void Invalidate(){verified.Clear();lastLayout=[];}
     nint panelWindow;
     List<IUIAutomationElement> livePanels=[];
@@ -84,13 +87,17 @@ internal sealed class Sidebar
             }
         }
         var ordered=new List<(IUIAutomationElement Element,ChatRow Row,Point Probe)>();
+        var panels=new List<IUIAutomationElement>();
         scroll=scrollAbove;
         try
         {
             foreach(var live in livePanels)
             {
                 var panel=live.BuildUpdatedCache(cache);
-                if(panel.CachedIsOffscreen==0 && Box(panel).IntersectsWith(outer))Visit(panel,outer,0,0,0);
+                if(panel.CachedIsOffscreen==0 && Box(panel).IntersectsWith(outer)){
+                    panels.Add(panel);
+                    Visit(panel,outer,0,0,0);
+                }
             }
         }
         catch{livePanels.Clear();throw;}
@@ -106,7 +113,10 @@ internal sealed class Sidebar
             bool inListItem=parent==UIA_GroupControlTypeId && grand==UIA_ListItemControlTypeId && great==UIA_ListControlTypeId;
             if(type==UIA_GroupControlTypeId && HasClass(node,"group/cwd"))projectLabel=node.CachedName;
             bool directLink=type==UIA_HyperlinkControlTypeId && inListItem && TaskId(node)!=null;
-            bool legacyRow=directLink || type==UIA_ButtonControlTypeId && inListItem &&
+            // The folder toggle is a sibling of the nested chat list. The enclosing
+            // list item can span hundreds of pixels, even when only one row is visible.
+            bool folder=IsFolderButton(node);
+            bool legacyRow=folder || directLink || type==UIA_ButtonControlTypeId && inListItem &&
                 Convert.ToBoolean(node.GetCachedPropertyValue(UIA_IsInvokePatternAvailablePropertyId));
             int titleIndex=-1;
             string? title=legacyRow?node.CachedName:null;
@@ -157,8 +167,8 @@ internal sealed class Sidebar
                 }
                 ActionBounds(children,titleIndex);
                 var primary=titleIndex<0?node:children!.GetElement(titleIndex);
-                bool current=(node.CachedAriaProperties??"").Split(';').Contains("current=page") ||
-                    (titleIndex>=0 && (primary.CachedAriaProperties??"").Split(';').Contains("current=page"));
+                bool current=!folder && ((node.CachedAriaProperties??"").Split(';').Contains("current=page") ||
+                    (titleIndex>=0 && (primary.CachedAriaProperties??"").Split(';').Contains("current=page")));
                 var probe=new Point(clip.Left+Math.Min(clip.Width/2,OverlayLayout.Px(18,dpi)),clip.Top+clip.Height/2);
                 if(titleIndex>=0){
                     // The indentation of a project chat can hit the document instead of the row.
@@ -167,13 +177,34 @@ internal sealed class Sidebar
                 }
                 string? taskId=TaskId(primary)??TaskId(node);
                 cloud|=titleIndex>=0 && CloudHint(primary);
-                ordered.Add((node,new(title,clip,actions.ToArray(),current,timeLeft,TaskId:taskId,ProjectLabel:projectLabel,CloudIndicator:cloud),probe));
+                ordered.Add((node,new(title,clip,actions.ToArray(),current,timeLeft,TaskId:taskId,ProjectLabel:projectLabel,CloudIndicator:cloud,
+                    Kind:folder?SidebarKind.Project:SidebarKind.Chat),probe));
                 return;
             }
             if(children==null)return;
             for(int j=0;j<children.Length;j++)Visit(children.GetElement(j),clip,type,parent,grand,projectLabel);
         }
         var rows=new List<ChatRow>();
+        if(ordered.Any(item=>item.Row.IsProject)){
+            // An account folder and a local project can have the same name.
+            // Check offscreen siblings in this cached tree too, without another live query.
+            var seen=new HashSet<string>(StringComparer.Ordinal);
+            var ambiguous=new HashSet<string>(StringComparer.Ordinal);
+            void CountFolders(IUIAutomationElement element){
+                if(element.CachedControlType==UIA_ButtonControlTypeId){
+                    if(IsFolderButton(element) && element.CachedName is {} name && !seen.Add(name))ambiguous.Add(name);
+                    return;
+                }
+                if(element.GetCachedChildren() is not {} group)return;
+                for(int i=0;i<group.Length;i++)CountFolders(group.GetElement(i));
+            }
+            foreach(var panel in panels)CountFolders(panel);
+            for(int i=0;i<ordered.Count;i++){
+                var item=ordered[i];
+                if(item.Row.IsProject && ambiguous.Contains(item.Row.Name))
+                    ordered[i]=(item.Element,item.Row with{Kind=SidebarKind.AmbiguousProject},item.Probe);
+            }
+        }
         if(codexRoot!=null){
             if(focusVersion!=focusScope){selection=new();focusScope=focusVersion;}
             var selected=ordered.Where(item=>item.Row.Current).Take(2).ToArray();
@@ -191,14 +222,14 @@ internal sealed class Sidebar
         // Keep all structural candidates for duplicate-title checks. The interactive path
         // only needs a fresh hit on the hovered row or the row owning the open card.
         var mouse=Cursor.Position;
-        var keys=ordered.Select(item=>(item.Row.Name,item.Row.Bounds,item.Row.Current,item.Row.TaskId,item.Row.ProjectLabel,item.Row.CloudIndicator)).ToArray();
+        var keys=ordered.Select(item=>item.Row.Anchor).ToArray();
         if(!lastLayout.SequenceEqual(keys))verified.Clear();
         lastLayout=keys;
         foreach(var (element,row,primaryPoint) in ordered)
         {
             var b=row.Bounds;
             var p=primaryPoint;
-            var key=(row.Name,b,row.Current,row.TaskId,row.ProjectLabel,row.CloudIndicator);
+            var key=row.Anchor;
             if(!probePoints){rows.Add(row);continue;}
             bool onRow=b.Contains(mouse);
             bool previousAnchor=anchor!=null && anchor.SameAnchor(row);
@@ -233,6 +264,11 @@ internal sealed class Sidebar
     }
     static bool HasClass(IUIAutomationElement element,string token)=>
         (element.CachedClassName??"").Split(' ',StringSplitOptions.RemoveEmptyEntries).Contains(token,StringComparer.Ordinal);
+    static bool IsFolderButton(IUIAutomationElement element){
+        if(element.CachedControlType!=UIA_ButtonControlTypeId || element.CachedClassName is not {} classes ||
+            !classes.Contains("group/",StringComparison.Ordinal))return false;
+        return classes.Split(' ',StringSplitOptions.RemoveEmptyEntries).Any(token=>token is "group/folder-row" or "group/cwd");
+    }
     static string? TaskId(IUIAutomationElement element)=>CloudIndex.TaskId(element.CachedAutomationId) ??
         (element.CachedControlType==UIA_HyperlinkControlTypeId
             ?CloudIndex.LinkId(element.GetCachedPropertyValue(UIA_ValueValuePropertyId) as string) ??

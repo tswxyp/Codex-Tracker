@@ -35,13 +35,19 @@ internal sealed record ProfitReportData(List<IncomeReceipt> Receipts,List<DailyC
     }
 
     internal static ProfitReportData Read(string database,string root,SidebarSettings settings,DateOnly from,DateOnly until,
-        CancellationToken cancel,string? threadId)
+        CancellationToken cancel,string? threadId,string? projectId=null)
     {
         var receipts=settings.ReadReceipts(threadId==null?null:("chat",threadId));
+        HashSet<string>? members=null;
         if(threadId==null){
             var manual=receipts.Where(r=>r.Scope=="project").Select(r=>r.Entry).ToHashSet(StringComparer.Ordinal);
-            if(manual.Count>0){
+            if(projectId!=null || manual.Count>0){
                 var projects=LocalProjects.Read(root);
+                if(projectId!=null){
+                    if(!projects.Items.ContainsKey(projectId))throw new InvalidDataException("Project unavailable.");
+                    members=projects.ByThread.Where(pair=>pair.Value==projectId).Select(pair=>pair.Key).ToHashSet(StringComparer.Ordinal);
+                    receipts.RemoveAll(r=>r.Scope=="project"?r.Entry!=projectId:!members.Contains(r.Entry));
+                }
                 receipts.RemoveAll(r=>r.Scope=="chat" && projects.ByThread.TryGetValue(r.Entry,out var id) && manual.Contains(id));
             }
         }
@@ -69,6 +75,10 @@ internal sealed record ProfitReportData(List<IncomeReceipt> Receipts,List<DailyC
             AND time_ms >= $from AND time_ms < $to
             """:"SELECT $thread AS thread_id";
         if(threadId!=null)q.Parameters.AddWithValue("$thread",threadId);
+        if(members!=null){
+            db.CreateFunction("tracker_in_project",(string thread)=>members.Contains(thread),isDeterministic:true);
+            threads+=" AND tracker_in_project(thread_id)";
+        }
         q.CommandText=$"""
             WITH recent AS ({threads})
             SELECT tracker_local_day(e.time_ms) AS day,l.model,l.confidence,l.speed,
